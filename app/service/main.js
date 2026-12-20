@@ -60,6 +60,7 @@ var ServiceMetadata = require('./service-metadata.js');
 var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
+var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
 // earlier build of the mode had disabled it (the mode itself never disables it any more: the boot of the TV waits for it).
@@ -1022,7 +1023,7 @@ var restoreTvObject = null;
 function restoreTv() { return restoreTvObject || (restoreTvObject = new (require('./restore.js').Restore)(restoreOptions())); }
 function restoreOptions() { return {
     execute: agentExecute, inventory: inventory, invalidate: function(){invalidateInventory();},
-    wins: wins, keepRemoved: keepRemoved, hbbtv: hbbtv, dns: dnsFilter, homeOrder: homeOrder, dock: dock, tuner: tuner, performance: perfMode,
+    wins: wins, keepRemoved: keepRemoved, hbbtv: hbbtv, dns: dnsFilter, dnsGuard: dnsGuard, homeOrder: homeOrder, dock: dock, tuner: tuner, performance: perfMode,
     plugins: {list: function(){return plugins.list();}, setEnabled: function(id,on){return plugins.setEnabled(id,on);}},
     input: {active: function(){return inputPreference().enabled===true||inputObservers.length>0;},
         off: function(){stopInput('quick');inputPaused=false;saveInputPreference({enabled:false});}},
@@ -1630,6 +1631,10 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/dns-guard') return readJsonBody(req,res,function(p){
+            if(!p||typeof p.enabled!=='boolean'||(p.enabled&&p.confirmed!==true))return serveJson(res,{error:'Explicit confirmation required to enable DNS guard'},400);
+            dnsGuard.apply(p.enabled,p.resolver).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
+        });
         if (url === '/pairing-mode') return handlePairingMode(req,res);
         if (url === '/sdb-access') return handleSdbAccess(req,res);
         if (url === '/wins') return handleWins(req,res);
@@ -1662,6 +1667,7 @@ var server = http.createServer(function (req, res) {
         return serveJson(res, { error: 'POST not supported here' }, 405);
     }
     if (url === '/dns') return dnsFilter.status().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
+    if (url === '/dns-guard') return dnsGuard.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dock/icon') return plugins.dispatch('launcher', req, res, 'icon', serveJson);
     if (url === '/dock') return plugins.dispatch('launcher', req, res, 'status', serveJson);
     if (url === '/tuner') return plugins.dispatch('tuner', req, res, 'status', serveJson);
@@ -1924,6 +1930,12 @@ var perfTimer=setInterval(function(){perfMode.tick();},perfModule.TICK_MS);if(pe
 // A TV where the filter was never switched on has no filter folder (Filter.neverUsed: only a missing folder counts, not one the
 // service cannot look into): its status read (a root command of about ten processes) is skipped at every boot.
 var dnsRestoreAttempts=0;var dnsRestoreTimer=setInterval(function(){if(++dnsRestoreAttempts>BOOT_RETRIES){clearInterval(dnsRestoreTimer);return}if(typeof dnsFilter.neverUsed==='function'&&dnsFilter.neverUsed()){clearInterval(dnsRestoreTimer);return}if(platform.status().agent.connected&&dock.bootSettled()){dnsFilter.restore().then(function(s){if(!s.enabled||s.applied)clearInterval(dnsRestoreTimer)}).catch(function(){})}},5000);if(dnsRestoreTimer.unref)dnsRestoreTimer.unref();
+
+// Restore an explicitly enabled guard once root is connected; never retry mutations blindly after a failure.
+var dnsGuardBootAttempts=0;var dnsGuardBootTimer=setInterval(function(){
+    if(++dnsGuardBootAttempts>BOOT_RETRIES||dnsGuard.neverUsed()){clearInterval(dnsGuardBootTimer);return;}
+    if(platform.status().agent.connected){clearInterval(dnsGuardBootTimer);dnsGuard.restore().catch(function(e){console.log('VETRO DNS guard restore failed: '+e.message);});}
+},5000);if(dnsGuardBootTimer.unref)dnsGuardBootTimer.unref();
 
 // The update lock does not wait for the launcher: the SWU timer and the background updater can start before it.
 var lockBootAttempts=0;var lockBootTimer=setInterval(function(){if(++lockBootAttempts>BOOT_RETRIES){clearInterval(lockBootTimer);return}if(platform.status().agent.connected){clearInterval(lockBootTimer);wins.bootLock().catch(function(){})}},5000);if(lockBootTimer.unref)lockBootTimer.unref();

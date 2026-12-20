@@ -119,7 +119,8 @@ Restore.prototype.plan = function () {
         attempt(function () { return d.factoryTest ? d.factoryTest.read() : {present: false, active: false}; }),
         attempt(function () { return d.keepRemoved ? d.keepRemoved.state() : null; }),
         attempt(function () { return d.tuner ? d.tuner.readState() : null; }),
-        attempt(function () { return d.execute(wrap(quickSettings.LEFTOVERS_READ), 8000).then(function (r) { return quickSettings.parseLeftovers(out(r, 'Startup blocks check')) || {markers: 0, settings: 0}; }); })
+        attempt(function () { return d.execute(wrap(quickSettings.LEFTOVERS_READ), 8000).then(function (r) { return quickSettings.parseLeftovers(out(r, 'Startup blocks check')) || {markers: 0, settings: 0}; }); }),
+        attempt(function () { return d.dnsGuard && !d.dnsGuard.neverUsed() ? d.dnsGuard.status() : {enabled:false,state:'off'}; })
     ]).then(function (x) {
         var apps = x[0], wins = x[1], hb = x[2], dns = x[3], home = x[4], flags = x[5], led = x[6], plug = x[7], dock = x[8], input = x[9], mqtt = x[10], factory = x[13], keep = x[14];
         var items = [];
@@ -209,6 +210,10 @@ Restore.prototype.plan = function () {
 
         it = add('dns', 'DNS blocking', 'Takes the blocking out of the TV’s hosts file now. The saved domain list stays until you remove Vetro’s data.', dns);
         if (!dns.error) flag(it, dns.value.enabled === true || dns.value.applied === true);
+        if (d.dnsGuard) {
+            it=add('dns-guard','DNS guard','Removes Vetro DNS firewall rules and disables boot restoration.',x[17]);
+            if(!x[17].error){if(x[17].value.state==='unavailable'){it.state='unknown';it.error='Firewall unavailable';}else flag(it,x[17].value.enabled||x[17].value.state!=='off');}
+        }
 
         it = add('home-order', 'Home app order', 'Puts the Home order back to the copy Vetro saved before the first change. Home may need a restart to show it.', home);
         if (!home.error) {
@@ -291,6 +296,7 @@ Restore.prototype.run = function () {
                     return 'DNS blocking off; the hosts file is back to the original.';
                 });
             }],
+            ['dns-guard', function () { return d.dnsGuard.apply(false).then(function(s){if(s.enabled||s.state!=='off')throw Error('Firewall still active');return 'DNS guard off; Vetro firewall rules removed.';}); }],
             ['home-order', function () { return d.homeOrder.restore().then(function () { return 'Home order put back. Restart the TV to see it.'; }); }],
             ['startup-flags', function () { return self.runFlags(plan._data.flags); }],
             ['factory-test', function () { return d.factoryTest.reset().then(function (r) { return r.message; }); }]
