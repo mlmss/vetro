@@ -68,3 +68,28 @@ standby. On any failure disable restoration and revert to prior build if needed.
 Physical validation of the integrated service is pending. Local photo upload,
 full UI, thumbnails, faster/persistent native selection, night-mode API,
 and initial activation from a factory-reset state are not implemented.
+
+## Transport fix 1 (December 2026)
+
+Backup of the first preview: `backup/before-local-art-transport-fix`
+(commit `cefb58dacecc7189b578198798406eb5a1b61ce3`).
+On the actual device the first preview opened the Art channel but
+`get_artmode_status` timed out. A PC connection also temporarily stopped
+receiving ready/status messages. A cold boot restored the PC test while
+the TV remained signed out; the original Vetro request still timed out.
+The TV retained root and already installed apps launched through Vetro's
+launcher, whereas the stock Smart Hub prompted for sign-in.
+
+The revised transport uses an IPv4 address assigned to the TV itself,
+preferring the dashboard socket's local address when present, otherwise
+a local Ethernet/Wi-Fi address; loopback is the fallback. No user-provided
+remote destination is accepted or stored. It uses the successful PC
+client name and an on-device Origin, waits two seconds after readiness,
+uses a 20-second request deadline, and sends a masked WebSocket close
+frame before closing the TLS socket. Timeout diagnostics show only the
+connection class and bounded protocol event names/match status, not
+request identifiers, account information or payloads. These are
+hypothesis-driven changes; the precise cause of the original timeout is
+not established. No automatic retries of failed manual commands.
+No change to the original photo restoration policy or sensor controls.
+The actual-device retest is pending.

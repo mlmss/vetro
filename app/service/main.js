@@ -1634,6 +1634,7 @@ var server = http.createServer(function (req, res) {
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
         if (url === '/local-art') return readJsonBody(req,res,function(p){
+            localArt.setAddress(req.socket&&req.socket.localAddress,PORT);
             var task=Promise.resolve().then(function(){
                 if(!p)throw Error('Missing Art action');
                 if(p.action==='inspect')return localArt.inspect();
@@ -1754,6 +1755,7 @@ function becomeOwner() {
     startBridge();
     platform.start();
     plugins.start();
+    localArt.setAddress(null,PORT);
     localArt.start();
 }
 function startListening() {
