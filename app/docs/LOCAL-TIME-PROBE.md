@@ -17,3 +17,9 @@
 - Testpaket muss mit `VETRO_PORT=8199` und derselben Paket-ID/Version wie bisher gebaut werden. Vor Installation Vetro-Einstellungen sichern; voriges DNS-Guard-WGT mit Port 8199 bleibt das Rückkehrpaket. Keine parallele Instanz installieren, nach Installation Kaltstart und DNS-Guard-Status prüfen.
 
 Referenz: RFC 5905 (https://www.rfc-editor.org/rfc/rfc5905).
+
+## Apps2Samsung-Testpaket
+
+- Sicherung vor Dokumentation: `backup/before-local-time-package-record`, Source-Revision `bdbf4d8119b3ace4c84984668ef2b659de66ab36`.
+- `Vetro-0.7.6-DNS-Guard-NTP-Probe-Port8199.wgt`: 176 ZIP-Einträge, 2.835.799 Bytes, SHA-256 `712d9bc9320d4061e88007f3646bdd5af7d149fd2941139287fe1205f206b57a`. Alle 183 Build-Eingaben gegen Git-Blob-SHA geprüft. Port 8199, Paket-ID und Root-Integration sowie DNS-Guard-/NTP-Probe-Dateien und ZIP-Integrität geprüft. Keine Samsung-Zertifikate enthalten; Apps2Samsung signiert lokal. Paket dem Besitzer privat bereitgestellt.
+- Rückweg: zuvor funktionierendes DNS-Guard-Paket `Vetro-0.7.6-DNS-Guard-Port8199.wgt` (SHA-256 `d099dcc4cba62077e6c2bf0b3b61606da30c7fc01fa5d331619df8724758a41a`) mit demselben Zertifikat und derselben Paket-ID. Dieses enthält denselben DNS Guard, keinen NTP-Probe. Keine Live-Installation oder TV-Zeitänderung erfolgt.
