@@ -62,6 +62,7 @@ var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
 var localTimeProbe = new (require('./local-time.js').Probe)();
+var localArt = new (require('./local-art.js').Controller)();
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
 // earlier build of the mode had disabled it (the mode itself never disables it any more: the boot of the TV waits for it).
@@ -1632,6 +1633,16 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/local-art') return readJsonBody(req,res,function(p){
+            var task=Promise.resolve().then(function(){
+                if(!p)throw Error('Missing Art action');
+                if(p.action==='inspect')return localArt.inspect();
+                if(p.action==='show')return localArt.show(p.photo);
+                if(p.action==='save')return localArt.save(p);
+                throw Error('Invalid Art action');
+            });
+            task.then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
         if (url === '/local-time/probe') return readJsonBody(req,res,function(p){
             localTimeProbe.run(p&&p.server).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
         });
@@ -1671,6 +1682,7 @@ var server = http.createServer(function (req, res) {
         return serveJson(res, { error: 'POST not supported here' }, 405);
     }
     if (url === '/dns') return dnsFilter.status().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
+    if (url === '/local-art') return serveJson(res,localArt.status());
     if (url === '/dns-guard') return dnsGuard.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dock/icon') return plugins.dispatch('launcher', req, res, 'icon', serveJson);
     if (url === '/dock') return plugins.dispatch('launcher', req, res, 'status', serveJson);
@@ -1742,6 +1754,7 @@ function becomeOwner() {
     startBridge();
     platform.start();
     plugins.start();
+    localArt.start();
 }
 function startListening() {
     server.listen(PORT, process.env.VETRO_BIND_HOST || '0.0.0.0');
@@ -1889,6 +1902,7 @@ var shuttingDown = false;
         if (shuttingDown) return;
         shuttingDown = true;
         stopInputLifecycle();
+        localArt.stop();
         var done = false;
         function leave() { if (!done) { done = true; process.exit(0); } }
         var grace = setTimeout(leave, 4000);

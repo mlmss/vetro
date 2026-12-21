@@ -1,0 +1,70 @@
+# Local Art Mode preview
+
+## Baseline and rollback
+
+Forked from the tested DNS Guard / local NTP diagnostic branch at
+`87bcea9a6a71ec115cd323e0012251d268ab4b16`. Backup branch:
+`backup/before-local-art`; working branch: `feature/local-art`.
+No changes to main, DNS Guard, local NTP, Samsung firmware, account database,
+boot services, sensor settings or power commands. Disable restoration in the
+dashboard (saved on the TV); the previous port-8199 package is the rollback
+build. Install the same widget ID with the same Apps2Samsung certificate.
+No factory reset or Smart Hub reset is necessary or recommended.
+
+## Device observations (December 2026)
+
+- Frame LS03D (2024): local REST API reported Frame support. Secure local
+  art websocket on port 8002 connects and announces readiness.
+- Native Art Mode started locally while signed in. After ordinary sign-out,
+  native Art Mode still starts but the Art menu asks for sign-in.
+- Personal gallery remained present: local content list (MY-C0002) returned
+  personal images, including their dimensions and matte choices. Local
+  select_image with show:true displayed the original personal photo and matte.
+- On a manual TV -> Art transition, the firmware selects Samsung stock art.
+  show:false did not persist the personal selection across mode changes.
+- Event order observed: art_mode_changed(off), art_mode_changed(on),
+  image_selected(Samsung stock artwork, is_shown Yes). Browser prototype
+  restored a selected personal photograph after the stock image; a few seconds
+  of delay remained.
+- Read-only get_artmode_settings returned brightness, color temperature,
+  motion sensitivity, motion timer and brightness sensor setting. Night mode
+  was not returned. Physical sensor behavior is NOT yet verified.
+- No personal IDs, photos, IP addresses, account identities or tokens are
+  included in repository data.
+
+## Implementation and boundaries
+
+Local Art Mode tab has explicit inspect, show, enable/disable and status
+actions. Controller lives in the Vetro Node service, with a fixed loopback
+TLS websocket (Samsung self-signed certificate, no external host or account).
+The local API is unofficial and firmware-dependent. It validates handshake and
+matches request IDs; caps frames/messages at 1 MiB and bounds waits. No
+periodic status polling. Opt-in automation stores only a photo ID and enabled
+flag in `/opt/usr/home/owner/share/vetro-local-art.json` (atomic write).
+It listens after service startup and retries a closed connection after 60s,
+without sending power, wake or sensor commands. It restores only once after
+a fresh Art Mode on event followed within 10 seconds by a shown Samsung image.
+Off/standby/wakeup, an unrelated image selection or timeout cancels that
+opportunity. A connection or status report alone does not trigger a write.
+The selected image is limited to personal photo IDs. Manual show checks
+Art Mode, then checks the personal gallery. No arbitrary API request endpoint.
+A write timeout does not prove that the image was not selected.
+
+The existing Vetro access gate applies. Pairing disabled means LAN
+clients can use the dashboard, including existing root functions. Do not
+expose Vetro to the internet.
+
+## Acceptance and regression
+
+Run app/tests/local-art.test.cjs, app/tests/dns-guard.test.cjs,
+app/tests/local-time.test.cjs and verify rendered dashboard JS syntax.
+Verify native Art Mode on the TV: inspect personal list and read-only
+sensor values, select manually, enable with desired photo, switch TV -> Art,
+verify personal image, then disable and repeat. Re-enable, close PC browser,
+repeat after cold boot. Check light adaptation; leave room for configured
+motion timer; return, and test dark-room night behavior. Verify neither
+restoration nor websocket reconnect wakes a sleeping panel or prevents
+standby. On any failure disable restoration and revert to prior build if needed.
+Physical validation of the integrated service is pending. Local photo upload,
+full UI, thumbnails, faster/persistent native selection, night-mode API,
+and initial activation from a factory-reset state are not implemented.
