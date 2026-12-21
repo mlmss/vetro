@@ -61,6 +61,7 @@ var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
+var localTimeProbe = new (require('./local-time.js').Probe)();
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
 // earlier build of the mode had disabled it (the mode itself never disables it any more: the boot of the TV waits for it).
@@ -1631,6 +1632,9 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/local-time/probe') return readJsonBody(req,res,function(p){
+            localTimeProbe.run(p&&p.server).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
+        });
         if (url === '/dns-guard') return readJsonBody(req,res,function(p){
             if(!p||typeof p.enabled!=='boolean'||(p.enabled&&p.confirmed!==true))return serveJson(res,{error:'Explicit confirmation required to enable DNS guard'},400);
             dnsGuard.apply(p.enabled,p.resolver).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
