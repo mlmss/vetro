@@ -97,3 +97,10 @@ Für Root-unabhängigen Schutz und Schutz während des Bootvorgangs ist eine Egr
 - Erfolgreicher Test: DNS-over-TCP-Paket mit 2-Byte-Längenpräfix, QNAME `vetro-tcp-test.example.com`, QTYPE A, QCLASS IN, ID 0x2537, an `8.8.8.8:53` gesendet. Über die Root-Schnittstelle im initialen Netzwerk-Namespace, mit installiertem `curl` (TELNET-Transport) und `printf`; Empfang als Hex-Ausgabe. Antwort beginnt mit `00 6a 25 37 81 a0`, also passende Transaktions-ID und Antwortbit. curl meldete anschließend den erwarteten Zeitablauf beim Warten auf weitere Daten der Verbindung; nicht mit einem erfolglosen DNS-Request verwechseln.
 - Technitium-Query-Log bestätigt dieselbe Anfrage vom TV: 2026-12-21 00:52:36, TCP, Recursive, 19,06 ms, NoError, `vetro-tcp-test.example.com`, A, IN. Damit ist die transparente Umleitung für gezielte UDP- und TCP-Anfragen an 8.8.8.8 auf diesem TV nachgewiesen. Private IP-Adressen bleiben außerhalb des öffentlichen Repositorys.
 - Noch ausstehend: Kaltstart mit aktivem Guard, Rückbau, Überprüfung weiterer Namespaces/IPv6/Port 853 und externe Paketbeobachtung. Keine vollständige DoH-Sperre.
+
+## Kaltstarttest nach erfolgreichem UDP-/TCP-Test
+
+- Vor Dokumentationsänderung: `backup/before-cold-boot-test-record` sichert Commit `ebb0c50f3d466b49a660061ffa0f0dd5d3c2fb87`.
+- Nach angefordertem Kaltstart mit aktivem Guard meldete der Besitzer erneut `enabled=true`, `state=applied`, `applied=true`, `otherNamespaces=0`; der konfigurierte private IPv4-Resolver blieb unverändert. Damit sind die Guard-Regeln nach dem Neustart im initialen Netzwerk-Namespace laut Status wieder aktiv.
+- Der Status belegt Regelbestand, nicht lückenlosen Verkehrsschutz während der Bootphase. Paketmitschnitt am Gateway sowie erneuter UDP-/TCP-Netzwerktest nach Neustart bleiben optional zur vertieften Verifikation. DoH, Schutz vor Vetro-Start, separate zukünftige Netzwerk-Namespaces und Rückbau auf realer Hardware bleiben nicht vollständig geprüft.
+- Keine Änderung am Hauptbranch und keine neue Paketversion erforderlich für den dokumentierten Teststand.
