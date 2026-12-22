@@ -27,6 +27,9 @@ const hostData={id:'client-1',clients:[{id:'art-host-2',isHost:true},{id:'client
 assert.deepStrictEqual(hostClient(hostData),{id:'art-host-2',reason:'found'});
 assert.equal(hostClient({id:'client-1',clients:[{id:'client-1',isHost:true}]}).reason,'self');
 assert.equal(hostClient({id:'client-1',clients:[]}).reason,'missing');
+const ownHostData={id:'client-1',clients:[{id:'art-host-2',isHost:true},{id:'client-1',isHost:true}]};
+assert.deepStrictEqual(hostClient(ownHostData),{id:'art-host-2',reason:'found-after-self-filter'});
+assert.equal(hostClient({id:'client-1',clients:[{id:'a',isHost:true},{id:'b',isHost:true},{id:'client-1',isHost:true}]}).reason,'ambiguous-after-self-filter');
 assert.equal(hostClient({id:'client-1',clients:[{id:'a',isHost:true},{id:'b',isHost:true}]}).reason,'ambiguous');
 assert.equal(hostClient({id:'client-1',clients:[{id:'bad id',isHost:true}]}).reason,'invalid-id');
 // Real message matching, without a network or credential.
@@ -34,8 +37,8 @@ let out=[];let ch=Object.create(Channel.prototype);ch.trace=[];ch.pending={id:'a
 ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_status',request_id:JSON.stringify({id:'abc'}),value:'on'})});assert.deepStrictEqual(out,['on','get_artmode_status']);assert(ch.trace.includes('reply:get_artmode_status:matched'));
 (async()=>{
  let sender=Object.create(Channel.prototype);sender.trace=[];sender.wait=Promise.resolve();sender.event=()=>{};
- sender.message({event:'ms.channel.connect',data:hostData});
- assert.equal(sender.hostId,'art-host-2');assert(sender.trace.includes('host:found'));assert(!sender.trace.includes('art-host-2'));
+ sender.message({event:'ms.channel.connect',data:ownHostData});
+ assert.equal(sender.hostId,'art-host-2');assert(sender.trace.includes('host:found-after-self-filter'));assert(!sender.trace.includes('art-host-2'));
  sender.socket={write(frame){
    const off=(frame[1]&127)===126?4:2,mask=frame.slice(off,off+4),payload=Buffer.from(frame.slice(off+4));
    for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];

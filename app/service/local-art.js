@@ -32,11 +32,12 @@ Gate.prototype.event=function(d,now){
 function hostClient(data){
     if(!data||typeof data.id!=='string'||!Array.isArray(data.clients))return {id:null,reason:'invalid-connect'};
     var hosts=data.clients.filter(function(c){return c&&c.isHost===true;});
-    if(hosts.length!==1)return {id:null,reason:hosts.length?'ambiguous':'missing'};
-    var id=hosts[0].id;
+    var selfHost=hosts.some(function(c){return c.id===data.id;});
+    var others=hosts.filter(function(c){return c.id!==data.id;});
+    if(others.length!==1)return {id:null,reason:others.length?(selfHost?'ambiguous-after-self-filter':'ambiguous'):(selfHost?'self':'missing')};
+    var id=others[0].id;
     if(typeof id!=='string'||!/^[a-zA-Z0-9._:-]{1,128}$/.test(id))return {id:null,reason:'invalid-id'};
-    if(id===data.id)return {id:null,reason:'self'};
-    return {id:id,reason:'found'};
+    return {id:id,reason:selfHost?'found-after-self-filter':'found'};
 }
 function Channel(onEvent,onClose,opts){
     opts=opts||{};this.host=localHost(opts.hint);this.port=Number(opts.port)||8199;this.trace=[];this.hostId=null;

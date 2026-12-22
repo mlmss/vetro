@@ -114,3 +114,13 @@ Other features, including Fast CEC recovery, DNS and time probe are unchanged.
 Backup: backup/before-art-direct-host; integrated test branch:
 feature/local-art-direct-host (based on the hardware-tested CEC fast preview).
 No factory-reset/account setup solution and no sensor writes.
+
+## Direct host self-filter
+The first direct-host preview on the TV returned 'host:ambiguous' on its
+own LAN address, whereas the PC saw one host. Hypothesis: the TV's own
+client is also marked isHost. Filter the connection's own ID out of the
+host candidates before testing uniqueness. The remaining host must be
+unique and valid; otherwise fail closed. New reason codes distinguish
+self-filter success, no other host, and other-host ambiguity. This is a
+hypothesis-driven fix, with simulated validation; real-TV retest pending.
+Backup: backup/before-art-host-self-filter. No other features changed.
