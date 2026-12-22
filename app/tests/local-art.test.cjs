@@ -102,6 +102,31 @@ ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_
   conflict=false;wrong=true;await assert.rejects(eventController.show('MY_F1234'),/not confirmed/);assert.equal(queries,4);
   let writes=0;assert((await selectVerified(async(n)=>{if(n==='select_image'){writes++;throw Error('Art request timed out: select_image');}return {content_id:'MY_F1234'};},'MY_F1234',async()=>{})).ok);assert.equal(writes,1);
   await assert.rejects(selectVerified(async(n)=>{if(n==='select_image')writes++;return {content_id:'SAM-F9999'};},'MY_F1234',async()=>{}),/not confirmed/);assert.equal(writes,2);
+
+ // Motion timer is native, constrained by live capability list and backed up before write.
+ const timerFile=path.join(dir,'motion-backup.json');let timer='30',timerWrites=[],timerTimeout=false,ignoreTimer=false;
+ const sensor=new Controller({file, timerBackupFile:timerFile,readNative:async()=>state,delay:async()=>{},make(){
+   return {wait:Promise.resolve(),close(){},request(n,p){
+     if(n==='get_artmode_settings')return Promise.resolve({data:JSON.stringify([{item:'motion_timer',value:timer,valid_values:'["off","5","15","30","60","120","240"]'},{item:'brightness_sensor_setting',value:'on'}])});
+     if(n==='set_motion_timer'){
+       const b=JSON.parse(fs.readFileSync(timerFile,'utf8'));assert.equal(b.previous,timer);assert.equal(b.original,'30');timerWrites.push(p.value);
+       if(!ignoreTimer)timer=p.value;
+       if(timerTimeout)return Promise.reject(Error('Art request timed out: set_motion_timer'));
+       return Promise.resolve({event:n});
+     }
+     assert.fail('Unexpected sensor command: '+n);
+   }};
+ }});
+ state='art-awake';
+ const read=await sensor.sensorSettings();assert.equal(read.settings[0].value,'30');assert(read.settings[0].valid_values.includes('5'));
+ await assert.rejects(sensor.setMotionTimer('1'),/Invalid/);await assert.rejects(sensor.setMotionTimer('180'),/not supported/);assert.equal(timerWrites.length,0);assert(!fs.existsSync(timerFile));
+ assert.equal((await sensor.setMotionTimer('30')).changed,false);assert.equal(timerWrites.length,0);
+ assert.equal((await sensor.setMotionTimer('5')).settings[0].value,'5');assert.deepStrictEqual(sensor.timerBackup(),{original:'30',previous:'30'});
+ timerTimeout=true;assert.equal((await sensor.setMotionTimer('30')).settings[0].value,'30');assert.deepStrictEqual(sensor.timerBackup(),{original:'30',previous:'5'});
+ assert.deepStrictEqual(timerWrites,['5','30']);
+ ignoreTimer=true;await assert.rejects(sensor.setMotionTimer('15'),/not confirmed/);assert.deepStrictEqual(timerWrites,['5','30','15']);
+ state='art-asleep';await assert.rejects(sensor.setMotionTimer('5'),/not confirmed awake/);assert.equal(timerWrites.length,3);
+ fs.unlinkSync(timerFile);
  }finally{fs.unlinkSync(file);fs.rmdirSync(dir);}
  console.log('Local Art: gate, private photo validation, request correlation, persistence, opt-in and stop passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

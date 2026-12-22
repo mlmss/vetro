@@ -17,7 +17,13 @@ function own(id){return typeof id==='string'&&/^MY[-_]F[0-9]{1,12}$/.test(id);}
 function config(p){if(!p||typeof p.enabled!=='boolean'||(p.enabled&&!own(p.photo))||(p.photo&&!own(p.photo)))throw Error('Choose a personal photo');return {enabled:p.enabled,photo:p.photo||''};}
 function parse(s){return typeof s==='string'?JSON.parse(s):s;}
 function photos(d){var a=parse(d.content_list);if(!Array.isArray(a))throw Error('Invalid photo list');return a.filter(function(p){return p&&own(p.content_id)&&p.category_id===CATEGORY;}).slice(0,500).map(function(p){return {id:p.content_id,width:p.width,height:p.height,matte:String(p.matte_id||'').slice(0,80)};});}
-function settings(d){var a=parse(d.data);if(!Array.isArray(a))throw Error('Invalid settings');return a.filter(function(p){return p&&['brightness','color_temperature','motion_sensitivity','motion_timer','brightness_sensor_setting','night_mode'].indexOf(p.item)>=0;}).map(function(p){return {item:p.item,value:String(p.value).slice(0,80)};});}
+var TIMER_VALUES=['off','5','15','30','60','120','180','240'];
+function timerValue(v){return typeof v==='string'&&TIMER_VALUES.indexOf(v)>=0;}
+function timerValues(v){
+    try{var a=parse(v);if(!Array.isArray(a))return [];return TIMER_VALUES.filter(function(x){return a.some(function(y){return String(y)===x;});});}catch(e){return [];}
+}
+function settings(d){var a=parse(d.data);if(!Array.isArray(a))throw Error('Invalid settings');return a.filter(function(p){return p&&['brightness','color_temperature','motion_sensitivity','motion_timer','brightness_sensor_setting','night_mode'].indexOf(p.item)>=0;}).map(function(p){var r={item:p.item,value:String(p.value).slice(0,80)};if(p.item==='motion_timer')r.valid_values=timerValues(p.valid_values);return r;});}
+function motionTimer(rows){var a=rows.filter(function(r){return r.item==='motion_timer';});if(a.length!==1||!timerValue(a[0].value)||!a[0].valid_values.length)return null;return a[0];}
 // A fresh ON -> shown Samsung image, once, within 10 seconds. No action on connect,
 // status reads, standby, an already personal image or repeated/default-only events.
 function Gate(){this.until=0;this.mode='unknown';}
@@ -144,7 +150,7 @@ function nativeState(text){
 }
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Controller(opts){
-    opts=opts||{};var self=this;this.file=opts.file||'/opt/usr/home/owner/share/vetro-local-art.json';this.make=opts.make||function(e,c){return new Channel(e,c,{hint:self.hint,port:self.port});};
+    opts=opts||{};var self=this;this.file=opts.file||'/opt/usr/home/owner/share/vetro-local-art.json';this.timerBackupFile=opts.timerBackupFile||this.file+'.motion-timer-backup.json';this.make=opts.make||function(e,c){return new Channel(e,c,{hint:self.hint,port:self.port});};
     this.readNative=opts.readNative||function(){return Promise.reject(Error('Native power status unavailable'));};
     this.ready=opts.ready||function(){return true;};this.rootConnected=opts.rootConnected||function(){return true;};this.now=opts.now||monotonic;this.delay=opts.delay||function(ms){return new Promise(function(ok){setTimeout(ok,ms);});};
     this.saved={enabled:false,photo:''};this.note='Disabled';this.connected=false;this.active=false;this.busy=false;this.last=null;this.native='unknown';this.stable=null;this.events=[];this.gen=0;this.transition=null;this.operation=null;
@@ -270,8 +276,41 @@ Controller.prototype.restore=function(){
         return r;
     },function(e){if(self.gen===gen&&self.saved.enabled){self.note=e.message;self.log('Automatic restoration stopped');}throw e;});
 };
-Controller.prototype.inspect=function(){return this.run(function(request){
-    var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return request('get_artmode_settings').then(function(s){r.settings=settings(s);},function(e){r.settings=[];r.settingsError=e.message;});}).then(function(){return r;});
+Controller.prototype.timerBackup=function(){
+    try{
+        var b=JSON.parse(fs.readFileSync(this.timerBackupFile,'utf8'));
+        if(!b||!timerValue(b.original)||!timerValue(b.previous))throw Error('Timer backup unreadable; no changes made');
+        return {original:b.original,previous:b.previous};
+    }catch(e){if(e.code==='ENOENT')return null;throw e;}
+};
+Controller.prototype.sensorSettings=function(){
+    var self=this;return this.run(function(request){return request('get_artmode_settings').then(function(d){return {settings:settings(d),timerBackup:self.timerBackup()};});});
+};
+Controller.prototype.setMotionTimer=function(value){
+    var self=this;if(!timerValue(value))return Promise.reject(Error('Invalid motion sleep timer'));
+    return this.run(function(request){
+        function read(){return request('get_artmode_settings').then(settings);}
+        function verify(){
+            return read().then(function(rows){
+                var current=motionTimer(rows);
+                if(current&&current.value===value)return rows;
+                return self.delay(1000).then(read).then(function(rows2){var t=motionTimer(rows2);if(!t||t.value!==value)throw Error('Motion timer not confirmed; read settings again before retrying');return rows2;});
+            });
+        }
+        return read().then(function(rows){
+            var before=motionTimer(rows),backup=self.timerBackup();
+            if(!before||before.valid_values.indexOf(value)<0)throw Error('Timer value not supported by this TV');
+            if(before.value===value)return {settings:rows,timerBackup:backup,changed:false};
+            // Save the original and the immediately prior setting before dispatch.
+            var record={original:backup?backup.original:before.value,previous:before.value,at:new Date().toISOString()};
+            atomic.write(fs,self.timerBackupFile,JSON.stringify(record),{mode:384});
+            return request('set_motion_timer',{value:value}).catch(function(e){if(!/Art request timed out: set_motion_timer/.test(e.message))throw e;})
+                .then(function(){return self.delay(1000);}).then(verify).then(function(after){return {settings:after,timerBackup:self.timerBackup(),changed:true};});
+        });
+    });
+};
+Controller.prototype.inspect=function(){var self=this;return this.run(function(request){
+    var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return request('get_artmode_settings').then(function(s){r.settings=settings(s);},function(e){r.settings=[];r.settingsError=e.message;});}).then(function(){try{r.timerBackup=self.timerBackup();}catch(e){r.timerBackupError=e.message;}return r;});
 });};
 Controller.prototype.show=function(id){var self=this;if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(request){return request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return selectVerified(request,id,self.delay);});});};
 module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent};

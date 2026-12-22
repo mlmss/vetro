@@ -1648,6 +1648,8 @@ var server = http.createServer(function (req, res) {
             var task=Promise.resolve().then(function(){
                 if(!p)throw Error('Missing Art action');
                 if(p.action==='inspect')return localArt.inspect();
+                if(p.action==='sensor-settings')return localArt.sensorSettings();
+                if(p.action==='motion-timer')return localArt.setMotionTimer(p.value);
                 if(p.action==='show')return localArt.show(p.photo);
                 if(p.action==='save')return localArt.save(p);
                 throw Error('Invalid Art action');

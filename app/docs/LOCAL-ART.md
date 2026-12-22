@@ -193,3 +193,24 @@ display state, not independent proof of physical panel output. No repeated
 selection writes. No change to native polling, power checks, wake detection,
 sensors, CEC, DNS or NTP. Hardware sleep/wake issue remains unresolved.
 Backup: backup/before-art-image-event-verification.
+
+## Native motion sleep timer control (2026-12-23)
+The owner requested changing the native inactivity timer to shorten sensor
+tests. The Frame previously reported motion_timer=30 and supported values
+off, 5, 15, 30, 60, 120, 240. The UI now lists only supported values read
+from get_artmode_settings (intersected with a known allowlist); all other
+sensor settings remain read-only. Uses the native set_motion_timer request
+with a string value as described in the openHAB Samsung TV binding:
+https://v50.openhab.org/addons/bindings/samsungtv/
+No synthetic sleep timer, power, wake or sensor sensitivity commands.
+Native state must be awake before every API request. Original and most
+recent prior timer are backed up atomically on TV before mutation, in
+vetro-local-art.json.motion-timer-backup.json next to restoration settings.
+Read-back confirms the selected value; on timeout, read-only verification
+is attempted once with an additional read if needed, not another write.
+An unconfirmed write may have taken effect; user should read before retry.
+The saved original can be selected again from the same dropdown. The
+automatic restoration logic and CEC/DNS/NTP are unchanged. Simulated
+tests cover capability constraints, backup, readback, rollback selection,
+timeout and sleeping state. Real hardware test pending. Previous code
+backup: backup/before-art-motion-timer.
