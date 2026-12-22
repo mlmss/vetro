@@ -124,3 +124,15 @@ unique and valid; otherwise fail closed. New reason codes distinguish
 self-filter success, no other host, and other-host ambiguity. This is a
 hypothesis-driven fix, with simulated validation; real-TV retest pending.
 Backup: backup/before-art-host-self-filter. No other features changed.
+
+## Hardware validation of direct host self-filter (2026-12-22)
+On the target Frame while signed out of the Samsung account, the owner
+confirmed the integrated controller could read native Art Mode status and
+both personal photos. Selecting a personal photo displayed it. With
+automatic restoration enabled, returning from TV/HDMI to Art Mode showed
+the Samsung default for approximately three seconds, then the selected
+personal photo. This confirms the restoration after a normal transition;
+it does not yet establish cold-boot behavior, browser-closed behavior
+independently, sensor/night/sleep behavior or activation after factory
+reset. Keep the hardware-tested code revision backed up at
+backup/art-host-confirmed-build. No code change in this documentation update.
