@@ -21,12 +21,12 @@ shift 6
 case "$1" in
  IsEnable) echo 'i 1';;
  HasActiveSource) if [ -e "$MARK" ] || [ "$SCENARIO" = active ]; then echo 'i 1'; else echo 'i 0'; fi;;
- GetDeviceCount) echo 'ii 0 2';;
- GetDeviceName) if [ "$3" = 0 ]; then echo 'is 0 "Kodi"'; else echo 'is 0 "Nubert"'; fi;;
+ GetDeviceCount) case "$SCENARIO" in empty) echo 'ii 0 0';; nubert|one-kodi) echo 'ii 0 1';; *) echo 'ii 0 2';; esac;;
+ GetDeviceName) if [ "$3" = 0 ] && [ "$SCENARIO" != nubert ]; then echo 'is 0 "Kodi"'; else echo 'is 0 "Nubert"'; fi;;
  GetDevicePortNum) if [ "$3" = 0 ] && [ "$SCENARIO" != wrongport ]; then echo 'ii 0 1'; else echo 'ii 0 3'; fi;;
  SetDeviceStreamPathByHdmiPort) [ "$3" = 1 ] || exit 1; touch "$MARK"; echo 'i 0';;
  GetActiveDeviceName) echo 'is 0 "Kodi"';;
- IsReceiverConnectedInARCPort) echo 'i 1';;
+ IsReceiverConnectedInARCPort) if [ "$SCENARIO" = arc-wait ]; then echo 'i 0'; else echo 'i 1'; fi;;
  *) exit 1;;
 esac
 `);
@@ -35,7 +35,11 @@ function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/
 (async()=>{
  try{
  assert.match(shell('active'),/SKIP\|active-source/);assert(!fs.existsSync(mark));
- assert.match(shell('wrongport'),/SKIP\|Kodi-not/);assert(!fs.existsSync(mark));
+ assert.match(shell('wrongport'),/WAIT\|Kodi-port-not-ready/);assert(!fs.existsSync(mark));
+ assert.match(shell('empty'),/WAIT\|no-cec-devices/);assert(!fs.existsSync(mark));
+ assert.match(shell('nubert'),/WAIT\|Kodi-not-listed/);assert(!fs.existsSync(mark));
+ assert.match(shell('arc-wait'),/WAIT\|ARC-not-ready/);assert(!fs.existsSync(mark));
+ assert.match(shell('one-kodi'),/SENT\|i 0/);fs.unlinkSync(mark);
  const result=shell('normal');assert.match(result,/SENT\|i 0/);assert.match(result,/HAS\|i 1/);assert(fs.existsSync(mark));
  const responses=[art,hdmi,hdmi];let calls=[];
  const r=new Repair({file:path.join(temp,'config'),execute:async cmd=>{calls.push(cmd);return {exit_code:0,stdout:cmd===READ?responses.shift():result};}});
@@ -43,6 +47,32 @@ function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/
  r.save(true);await r.tick();await r.tick();await r.tick();assert.equal(calls.filter(c=>c===REPAIR).length,1);
  assert.equal(r.status().note,'Kodi CEC source verified');assert(r.status().last);
  r.save(false);await r.tick();assert.equal(calls.length,4);assert.equal(new Repair({file:r.file}).enabled,false);
+
+ // Controller polls only read-only WAIT responses; no write on an expired window,
+ // changed input, disabled feature, or an already active source.
+ let now=0;
+ function controller(label,states,results){
+   const log=[];
+   const c=new Repair({file:path.join(temp,label),now:()=>now,execute:async cmd=>{
+      log.push(cmd);
+      return {exit_code:0,stdout:cmd===READ?states.shift():results.shift()};
+   }});
+   c.schedule=()=>{};c.save(true);return {c,log};
+ }
+ const retry=controller('retry',[art,hdmi,hdmi,hdmi,hdmi],['WAIT|no-cec-devices','WAIT|Kodi-not-listed',result]);
+ await retry.c.tick();await retry.c.tick();assert.match(retry.c.note,/no-cec-devices/);
+ now+=3000;await retry.c.tick();assert.match(retry.c.note,/Kodi-not-listed/);
+ now+=6000;await retry.c.tick();await retry.c.tick();assert.equal(retry.c.note,'Kodi CEC source verified');
+ assert.equal(retry.log.filter(x=>x===REPAIR).length,3);assert.equal(retry.c.pending,null);
+ const expired=controller('expired',[art,hdmi,hdmi],['WAIT|no-cec-devices']);
+ await expired.c.tick();await expired.c.tick();now+=15001;await expired.c.tick();
+ assert.equal(expired.log.filter(x=>x===REPAIR).length,1);assert.match(expired.c.note,/timeout/);
+ const left=controller('left',[art,hdmi,other,hdmi],['WAIT|no-cec-devices']);
+ await left.c.tick();await left.c.tick();await left.c.tick();await left.c.tick();
+ assert.equal(left.log.filter(x=>x===REPAIR).length,1);assert.equal(left.c.pending,null);
+ const active=controller('active',[art,hdmi,hdmi],['SKIP|active-source-present-or-unknown']);
+ await active.c.tick();await active.c.tick();await active.c.tick();
+ assert.equal(active.log.filter(x=>x===REPAIR).length,1);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
  console.log('CEC repair tests passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});

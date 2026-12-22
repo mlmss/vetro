@@ -63,7 +63,7 @@ var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
 var localTimeProbe = new (require('./local-time.js').Probe)();
 var localArt = new (require('./local-art.js').Controller)();
-var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
+var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
 // earlier build of the mode had disabled it (the mode itself never disables it any more: the boot of the TV waits for it).

@@ -10,15 +10,29 @@ receiver is on port 3. A manual call to
 almost immediately without an observed sound change. That one-off test is
 hardware evidence; the automation itself still needs hardware testing.
 
+## Discovery timing fix (second preview)
+On the target TV a read-only trace during return to HDMI1 showed device counts
+0, then 1, then 2 over roughly ten seconds; HasActiveSource stayed 0.
+The first preview treated count 0 as invalid and never attempted recovery.
+The second preview permits a short discovery window (15 seconds from observed
+transition, max 32 read-only attempts, 500 ms between checks). It checks
+as soon as Kodi is uniquely on HDMI1 and the ARC receiver reports connected,
+even if only one CEC device is listed. It does not force ARC reconnection.
+Only explicit WAIT results before any mutation are retried; terminal skip,
+root errors, ambiguous results, a dispatched setter, input changes or
+disconnection end the attempt. The deadline bounds dispatch, not completion
+of an already running root command. The first preview remains backed up at
+backup/before-cec-discovery-wait.
+
 ## Implementation
 Disabled by default, stored separately from DNS, local-time and Local Art.
 Vetro observes the native app, numeric and textual source and power status
 through buxton. A directly observed Art -> HDMI1 transition triggers one
-attempt only. Poll interval: 750 ms in Art, 2.5 seconds otherwise, excluding
-command time. Busy/disconnected root agent, unknown status, sleep, another
-app/input, or missed transitions disarm the gate. No fallback or retries.
+bounded discovery window and at most one stream-path mutation. Poll interval: 750 ms in Art, 2.5 seconds otherwise, excluding
+command time. A busy root queue defers polling; a disconnected root agent, unknown status, sleep, another
+app/input, or missed transitions disarm the gate. No fallback or write retries.
 Before writing, checks current HDMI1 viewer/power, CEC enablement, absent
-active source, and exactly one device called Kodi on port 1. Rechecks the
+active source, exactly one device called Kodi on port 1, and ARC receiver connection. Rechecks the
 viewer and active source immediately before the single stream path call.
 Reads active device, active source and ARC status afterwards. No ARC/receiver,
 volume, power, sensor, discovery or account commands. Stream-path changes
@@ -41,5 +55,5 @@ in source. No changes to the Local Art transport issue.
   with the same signing profile and port. No persistent TV CEC setting is
   intentionally changed by this preview.
 - Host tests: mocked buxton/busctl, no command when source active or wrong
-  port, command for the expected Kodi, state/gate logic, single attempt,
+  port, empty/partial device lists, ARC wait, expiry, input changes, command for the expected Kodi, state/gate logic, single mutation,
   persistent opt-in/off. Previous DNS/NTP/Art tests remain unchanged.
