@@ -1,0 +1,45 @@
+# HDMI-CEC repair preview (Frame LS03D, Kodi on HDMI 1)
+ 
+## Evidence and scope
+On the tested Frame, the native Art app reports source -1 with HDMI1 remembered.
+After returning to the TV viewer (source type 13, HDMI1), CEC remains enabled and
+the receiver on ARC still reports connected, but HasActiveSource is 0 and the
+TV reports its own name rather than Kodi. Kodi is still listed on port 1; the
+receiver is on port 3. A manual call to
+`org.tizen.tv.HdmiCec.SetDeviceStreamPathByHdmiPort i 1` restored remote control
+almost immediately without an observed sound change. That one-off test is
+hardware evidence; the automation itself still needs hardware testing.
+
+## Implementation
+Disabled by default, stored separately from DNS, local-time and Local Art.
+Vetro observes the native app, numeric and textual source and power status
+through buxton. A directly observed Art -> HDMI1 transition triggers one
+attempt only. Poll interval: 750 ms in Art, 2.5 seconds otherwise, excluding
+command time. Busy/disconnected root agent, unknown status, sleep, another
+app/input, or missed transitions disarm the gate. No fallback or retries.
+Before writing, checks current HDMI1 viewer/power, CEC enablement, absent
+active source, and exactly one device called Kodi on port 1. Rechecks the
+viewer and active source immediately before the single stream path call.
+Reads active device, active source and ARC status afterwards. No ARC/receiver,
+volume, power, sensor, discovery or account commands. Stream-path changes
+can still have indirect CEC/ARC effects. The in-flight root command cannot
+be recalled once dispatched. No local network addresses or tokens stored
+in source. No changes to the Local Art transport issue.
+
+## Test and rollback
+- Backup branch: backup/before-cec-repair (previous Local Art transport fix).
+- Feature branch: feature/cec-repair; do not merge to main yet.
+- Install the unsigned 8199 widget with the existing Apps2Samsung signing
+  profile. Keep time automatic. Keep the previous widget and Kodi script.
+- With HDMI1 selected, disable the old Kodi workaround temporarily, enable
+  HDMI-CEC repair in Vetro, enter Art Mode for several seconds, return to
+  HDMI1. Check remote control and ARC audio, then Refresh status. Repeat
+  several times and test a transition where CEC already works. Check native
+  Art motion/night/brightness behavior separately.
+- If any regression, disable the new feature (no new CEC calls), re-enable
+  the old Kodi workaround, and if needed reinstall the previous widget
+  with the same signing profile and port. No persistent TV CEC setting is
+  intentionally changed by this preview.
+- Host tests: mocked buxton/busctl, no command when source active or wrong
+  port, command for the expected Kodi, state/gate logic, single attempt,
+  persistent opt-in/off. Previous DNS/NTP/Art tests remain unchanged.
