@@ -176,3 +176,20 @@ natural motion wake, night sleep/wake, and whether the TV remains asleep
 without movement. If wake or restoration regresses, disable restoration
 and reinstall the hardware-tested backup if needed. Backup:
 backup/before-art-native-wake. Host tests use fake native state and API.
+
+## Exact image-selected event confirmation
+Native-wake preview detected regular TV-to-Art entry and received a
+personal image_selected event, but its later current_artwork queries did
+not confirm the selected ID. The owner observed the personal image later.
+This does not establish that the earlier event referred to the requested
+photo. This revision accepts a native image_selected event only after the
+select request, when its content_id exactly matches the requested personal
+photo and is_shown is Yes. It may settle the pending select even without a
+request_id. A later contradictory shown event invalidates the proof during
+the short settle interval; if there is no such proof, the existing
+get_current_artwork verification remains. Status distinguishes event
+confirmation from current-artwork confirmation; the event reports native
+display state, not independent proof of physical panel output. No repeated
+selection writes. No change to native polling, power checks, wake detection,
+sensors, CEC, DNS or NTP. Hardware sleep/wake issue remains unresolved.
+Backup: backup/before-art-image-event-verification.

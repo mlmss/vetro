@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('assert'), fs=require('fs'), os=require('os'), path=require('path');
-const {Gate,Controller,config,photos,settings,Channel,localHost,maskedControl,hostClient,nativeState,selectVerified}=require('../service/local-art.js');
+const {Gate,Controller,config,photos,settings,Channel,localHost,maskedControl,hostClient,nativeState,selectVerified,shownEvent}=require('../service/local-art.js');
 const on={event:'art_mode_changed',status:'on'},off={event:'art_mode_changed',status:'off'},fallback={event:'image_selected',content_id:'SAM-F9999',is_shown:'Yes'},own={event:'image_selected',content_id:'MY_F1234',is_shown:'Yes'};
 let g=new Gate();
 assert(!g.event(fallback,100));
@@ -47,6 +47,15 @@ ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_
    sender.message({event:'d2d_service_message',data:JSON.stringify({event:d.request,request_id:JSON.stringify(d),value:'on'})});
  }};
  assert.equal((await sender.request('get_artmode_status')).value,'on');
+ const event=(content_id,is_shown)=>({event:'image_selected',content_id,is_shown});
+ assert(shownEvent(event('MY_F1234','Yes'),'MY_F1234'));assert(!shownEvent(event('MY_F0000','Yes'),'MY_F1234'));assert(!shownEvent(event('MY_F1234','No'),'MY_F1234'));
+ sender.socket={write(){
+   sender.message({event:'d2d_service_message',data:JSON.stringify(event('MY_F0000','Yes'))});assert(sender.pending);
+   sender.message({event:'d2d_service_message',data:JSON.stringify(event('MY_F1234','No'))});assert(sender.pending);
+   sender.message({event:'d2d_service_message',data:JSON.stringify(event('MY_F1234','Yes'))});
+ }};
+ assert.equal((await sender.request('select_image',{content_id:'MY_F1234',show:true})).content_id,'MY_F1234');
+ assert(sender.trace.includes('reply:image_selected:selection-event'));
  sender.hostId=null;await assert.rejects(sender.request('get_artmode_status'),/No distinct Art host/);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-art-test-')),file=path.join(dir,'state.json');
  let connections=[],requests=[],state='art-asleep',now=0,artwork='SAM-F9999';
@@ -77,6 +86,20 @@ ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_
   cancelled.schedule=()=>{};cancelled.start();const pending=cancelled.show('MY_F1234');
   await new Promise(setImmediate);assert(opening);state='art-asleep';await cancelled.tick();
   await assert.rejects(pending,/cancelled/);assert(opening.closed);cancelled.stop();
+  // Event-based proof works even if current_artwork remains stale.
+  let conflict=false,wrong=false,queries=0;
+  const eventController=new Controller({file,readNative:async()=>state,delay:async()=>{},make(emit){
+      return {wait:Promise.resolve(),close(){},request(n,p){
+          if(n==='get_artmode_status')return Promise.resolve({value:'on'});
+          if(n==='get_content_list')return Promise.resolve({content_list:[{content_id:'MY_F1234',category_id:'MY-C0002'}]});
+          if(n==='select_image'){emit(event(wrong?'MY_F0000':p.content_id,'Yes'));if(conflict)emit(event('SAM-F9999','Yes'));return Promise.resolve({event:n});}
+          queries++;return Promise.resolve({content_id:'SAM-F9999'});
+      }};
+  }});
+  state='art-awake';
+  assert.equal((await eventController.show('MY_F1234')).verification,'image_selected');assert.equal(queries,0);
+  conflict=true;await assert.rejects(eventController.show('MY_F1234'),/not confirmed/);assert.equal(queries,2);
+  conflict=false;wrong=true;await assert.rejects(eventController.show('MY_F1234'),/not confirmed/);assert.equal(queries,4);
   let writes=0;assert((await selectVerified(async(n)=>{if(n==='select_image'){writes++;throw Error('Art request timed out: select_image');}return {content_id:'MY_F1234'};},'MY_F1234',async()=>{})).ok);assert.equal(writes,1);
   await assert.rejects(selectVerified(async(n)=>{if(n==='select_image')writes++;return {content_id:'SAM-F9999'};},'MY_F1234',async()=>{}),/not confirmed/);assert.equal(writes,2);
  }finally{fs.unlinkSync(file);fs.rmdirSync(dir);}

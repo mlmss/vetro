@@ -90,6 +90,7 @@ Channel.prototype.receive=function(b){
         if(fin){var text=Buffer.concat(this.parts).toString('utf8');this.parts=[];this.partBytes=0;this.message(JSON.parse(text));}
     }
 };
+function shownEvent(d,id){return !!(d&&own(id)&&d.event==='image_selected'&&d.content_id===id&&d.is_shown==='Yes'&&!d.error);}
 Channel.prototype.message=function(m){
     var self=this;if(this.trace)this.record(m.event);
     if(m.event==='ms.channel.connect'){
@@ -105,8 +106,11 @@ Channel.prototype.message=function(m){
     var d=parse(m.data);if(!d||typeof d!=='object')return;
     var p=this.pending,match=false;
     if(p){try{var r=parse(d.request_id);match=r&&typeof r==='object'?r.id===p.id:d.request_id===p.id;}catch(e){match=d.request_id===p.id;}}
-    if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':'unmatched'));
-    if(p&&match){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error)p.no(Error('Art request refused'));else p.ok(d);}
+    // image_selected is often an asynchronous broadcast without request_id.
+    // Accept only exact post-dispatch personal photo IDs and is_shown=Yes.
+    var selectionEvent=!!(p&&p.name==='select_image'&&shownEvent(d,p.photo));
+    if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':'unmatched'));
+    if(p&&(match||selectionEvent)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error)p.no(Error('Art request refused'));else p.ok(d);}
     this.event(d);
 };
 Channel.prototype.request=function(name,params){
@@ -116,7 +120,7 @@ Channel.prototype.request=function(name,params){
         return new Promise(function(ok,no){
             var id='vetro-'+crypto.randomBytes(12).toString('hex'),data=Object.assign({request:name},params||{},{id:id});
             self.record('sent:'+name);var timer=setTimeout(function(){self.pending=null;no(Error('Art request timed out: '+name+self.diagnostic()));},REQUEST_TIMEOUT);
-            self.pending={id:id,ok:ok,no:no,timer:timer};
+            self.pending={id:id,name:name,photo:name==='select_image'&&params?params.content_id:null,ok:ok,no:no,timer:timer};
             try{self.socket.write(remote.encodeFrame(JSON.stringify({method:'ms.channel.emit',params:{event:'art_app_request',to:self.hostId,data:JSON.stringify(data)}})));}catch(e){clearTimeout(timer);self.pending=null;no(e);}
         });
     });
@@ -193,7 +197,12 @@ Controller.prototype.run=function(fn){
         if(!live())return Promise.reject(Error('Art operation cancelled'));
         return Promise.resolve().then(function(){return self.readNative(live);}).then(function(s){if(!live()||s!=='art-awake')throw Error('Art screen is not confirmed awake');});
     }
-    function request(name,params){return awake().then(function(){if(!live())throw Error('Art operation cancelled');return op.channel.request(name,params);});}
+    function request(name,params){return awake().then(function(){
+        if(!live())throw Error('Art operation cancelled');
+        if(name==='select_image')op.selection={id:params.content_id,shown:false};
+        return op.channel.request(name,params);
+    });}
+    request.proof=function(id){return !!(live()&&op.selection&&op.selection.id===id&&op.selection.shown);};
     function finish(){if(op.channel)op.channel.close();if(self.operation===op){self.operation=null;self.connected=false;self.busy=false;if(self.active&&self.saved.enabled)self.schedule(0);}}
     if(this.active&&!this.timer&&!this.sampling)this.schedule(2500);
     return awake().then(function(){
@@ -203,7 +212,14 @@ Controller.prototype.run=function(fn){
             if(d.event==='go_to_standby'){self.log('Art event: go_to_standby');self.cancel();return;}
             if(d.event==='art_mode_changed')self.log('Art event: mode '+(d.status==='on'?'on':d.status==='off'?'off':'unknown'));
             if(d.event==='wakeup')self.log('Art event: wakeup');
-            if(d.event==='image_selected')self.log('Art event: image selected '+(own(d.content_id)?'personal':/^SAM[-_]/.test(String(d.content_id||''))?'Samsung':'other'));
+            if(d.event==='image_selected'){
+                if(op.selection){
+                    if(shownEvent(d,op.selection.id))op.selection.shown=true;
+                    else if(d.is_shown==='Yes'||d.content_id===op.selection.id)op.selection.shown=false;
+                }
+                var kind=op.selection&&d.content_id===op.selection.id?'requested photo':own(d.content_id)?'other personal photo':/^SAM[-_]/.test(String(d.content_id||''))?'Samsung':'other';
+                self.log('Art event: '+kind+(d.is_shown==='Yes'?' reported shown':' not confirmed shown'));
+            }
         });
         return op.channel.wait;
     }).then(function(){
@@ -214,12 +230,27 @@ function current(request){return request('get_current_artwork').then(function(d)
 function selectVerified(request,id,delay){
     if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));
     var acknowledged=true;
+    function eventProof(){return typeof request.proof==='function'&&request.proof(id);}
+    function result(method){return {ok:true,acknowledged:acknowledged,verification:method};}
     return request('select_image',{content_id:id,category_id:CATEGORY,show:true}).catch(function(e){
         // A timeout does not prove selection failed. Never resend; verify only.
         if(!/Art request timed out: select_image/.test(e.message))throw e;acknowledged=false;
-    }).then(function(){return delay(1000);}).then(function(){return current(request);}).then(function(shown){
-        if(shown===id)return {ok:true,acknowledged:acknowledged};
-        return delay(1000).then(function(){return current(request);}).then(function(second){if(second!==id)throw Error('Selected photo not confirmed by Art API');return {ok:true,acknowledged:acknowledged};});
+    }).then(function(){return delay(1000);}).then(function(){
+        // If a later shown event replaced the photo during the settle interval,
+        // the tracked proof will be false and we fall back to current_artwork.
+        if(eventProof())return result('image_selected');
+        return current(request).then(function(shown){
+            if(eventProof())return result('image_selected');
+            if(shown===id)return result('current_artwork');
+            return delay(1000).then(function(){
+                if(eventProof())return result('image_selected');
+                return current(request).then(function(second){
+                    if(eventProof())return result('image_selected');
+                    if(second!==id)throw Error('Selected photo not confirmed by Art API');
+                    return result('current_artwork');
+                });
+            });
+        });
     });
 }
 Controller.prototype.restore=function(){
@@ -235,7 +266,7 @@ Controller.prototype.restore=function(){
             return selectVerified(request,id,self.delay);
         });
     }).then(function(r){
-        if(self.gen===gen&&self.saved.enabled){self.note=r.skipped?'Personal artwork already selected':'Personal artwork verified by Art API';if(!r.skipped)self.last=new Date().toISOString();self.log(self.note);}
+        if(self.gen===gen&&self.saved.enabled){self.note=r.skipped?'Personal artwork already selected':r.verification==='image_selected'?'Requested photo reported shown by Art event':'Personal artwork verified by Art API';if(!r.skipped)self.last=new Date().toISOString();self.log(self.note);}
         return r;
     },function(e){if(self.gen===gen&&self.saved.enabled){self.note=e.message;self.log('Automatic restoration stopped');}throw e;});
 };
@@ -243,4 +274,4 @@ Controller.prototype.inspect=function(){return this.run(function(request){
     var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return request('get_artmode_settings').then(function(s){r.settings=settings(s);},function(e){r.settings=[];r.settingsError=e.message;});}).then(function(){return r;});
 });};
 Controller.prototype.show=function(id){var self=this;if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(request){return request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return selectVerified(request,id,self.delay);});});};
-module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified};
+module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent};
