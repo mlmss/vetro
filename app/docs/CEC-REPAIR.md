@@ -10,6 +10,18 @@ receiver is on port 3. A manual call to
 almost immediately without an observed sound change. That one-off test is
 hardware evidence; the automation itself still needs hardware testing.
 
+## ARC-independent repair (third preview)
+The second preview succeeded on the target hardware, with ARC audio preserved,
+but the reported transition still took about ten seconds. The owner clarified
+that the amplifier can use a different input, so ARC connection must never be
+a prerequisite. Removed the pre-write ARC gate. The existing read after the
+single stream-path call is informational only: ARC disconnected or unavailable
+does not block or invalidate verified Kodi CEC recovery. All source, power,
+CEC and unique Kodi-on-HDMI1 checks remain. No audio or receiver writes.
+Tested with simulated ARC disconnected, with real-TV validation pending.
+Previous working revision: backup/before-cec-arc-independent.
+The change may or may not reduce latency, depending on enumeration timing.
+
 ## Discovery timing fix (second preview)
 On the target TV a read-only trace during return to HDMI1 showed device counts
 0, then 1, then 2 over roughly ten seconds; HasActiveSource stayed 0.
@@ -32,7 +44,7 @@ bounded discovery window and at most one stream-path mutation. Poll interval: 75
 command time. A busy root queue defers polling; a disconnected root agent, unknown status, sleep, another
 app/input, or missed transitions disarm the gate. No fallback or write retries.
 Before writing, checks current HDMI1 viewer/power, CEC enablement, absent
-active source, exactly one device called Kodi on port 1, and ARC receiver connection. Rechecks the
+active source, exactly one device called Kodi on port 1. ARC is only read after the stream-path call. Rechecks the
 viewer and active source immediately before the single stream path call.
 Reads active device, active source and ARC status afterwards. No ARC/receiver,
 volume, power, sensor, discovery or account commands. Stream-path changes
@@ -55,5 +67,5 @@ in source. No changes to the Local Art transport issue.
   with the same signing profile and port. No persistent TV CEC setting is
   intentionally changed by this preview.
 - Host tests: mocked buxton/busctl, no command when source active or wrong
-  port, empty/partial device lists, ARC wait, expiry, input changes, command for the expected Kodi, state/gate logic, single mutation,
+  port, empty/partial device lists, ARC disconnected independence, expiry, input changes, command for the expected Kodi, state/gate logic, single mutation,
   persistent opt-in/off. Previous DNS/NTP/Art tests remain unchanged.

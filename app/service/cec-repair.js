@@ -38,8 +38,6 @@ var REPAIR=[
  '[ "$named" != 0 ] || wait_for Kodi-not-listed',
  'if [ "$found" = 0 ]; then wait_for Kodi-port-not-ready; fi',
  'if [ "$found" != 1 ] || [ "$named" != 1 ]; then skip Kodi-not-uniquely-on-HDMI1; fi',
- 'arc=$(cec IsReceiverConnectedInARCPort) || skip ARC-state-unavailable',
- 'case "$arc" in "i 1") ;; "i 0") wait_for ARC-not-ready;; *) skip ARC-state-unavailable;; esac',
  'is_hdmi1 || skip state-changed',
  '[ "$(cec HasActiveSource)" = "i 0" ] || skip active-source-present-or-unknown',
  '# The only mutation, user tested on the target TV:',
@@ -90,7 +88,8 @@ Repair.prototype.tick=function(){
             if(!/^SENT\|i -?\d+$/m.test(t)){self.note='CEC command response unknown; check CEC and ARC';return;}
             self.last=new Date().toISOString();
             self.note=/^HAS\|i 1$/m.test(t)&&/^ACTIVE\|is 0 "Kodi"$/m.test(t)?'Kodi CEC source verified':'CEC command returned; source not yet verified';
-            if(!/^ARC\|i 1$/m.test(t))self.note+=' · ARC not confirmed';
+            if(/^ARC\|i 0$/m.test(t))self.note+=' · ARC not connected (informational)';
+            else if(!/^ARC\|i 1$/m.test(t))self.note+=' · ARC status unavailable (informational)';
         });
     }).catch(function(e){if(live()){self.note=e.message;self.gate=new Gate();self.pending=null;}}).finally(function(){self.busy=false;if(live())self.schedule(self.pending?RETRY_MS:self.current==='art'?750:2500);else if(self.running&&self.enabled)self.schedule(1000);});
 };

@@ -38,7 +38,7 @@ function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/
  assert.match(shell('wrongport'),/WAIT\|Kodi-port-not-ready/);assert(!fs.existsSync(mark));
  assert.match(shell('empty'),/WAIT\|no-cec-devices/);assert(!fs.existsSync(mark));
  assert.match(shell('nubert'),/WAIT\|Kodi-not-listed/);assert(!fs.existsSync(mark));
- assert.match(shell('arc-wait'),/WAIT\|ARC-not-ready/);assert(!fs.existsSync(mark));
+ const noArc=shell('arc-wait');assert.match(noArc,/SENT\|i 0/);assert.match(noArc,/ARC\|i 0/);assert(fs.existsSync(mark));fs.unlinkSync(mark);
  assert.match(shell('one-kodi'),/SENT\|i 0/);fs.unlinkSync(mark);
  const result=shell('normal');assert.match(result,/SENT\|i 0/);assert.match(result,/HAS\|i 1/);assert(fs.existsSync(mark));
  const responses=[art,hdmi,hdmi];let calls=[];
@@ -70,6 +70,10 @@ function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/
  const left=controller('left',[art,hdmi,other,hdmi],['WAIT|no-cec-devices']);
  await left.c.tick();await left.c.tick();await left.c.tick();await left.c.tick();
  assert.equal(left.log.filter(x=>x===REPAIR).length,1);assert.equal(left.c.pending,null);
+ const arcOff=controller('arc-off',[art,hdmi,hdmi],[noArc]);
+ await arcOff.c.tick();await arcOff.c.tick();await arcOff.c.tick();
+ assert.match(arcOff.c.note,/Kodi CEC source verified.*ARC not connected/);
+ assert.equal(arcOff.log.filter(x=>x===REPAIR).length,1);
  const active=controller('active',[art,hdmi,hdmi],['SKIP|active-source-present-or-unknown']);
  await active.c.tick();await active.c.tick();await active.c.tick();
  assert.equal(active.log.filter(x=>x===REPAIR).length,1);
