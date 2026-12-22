@@ -93,3 +93,24 @@ hypothesis-driven changes; the precise cause of the original timeout is
 not established. No automatic retries of failed manual commands.
 No change to the original photo restoration policy or sensor controls.
 The actual-device retest is pending.
+
+## Direct host addressing test (December 2026)
+
+On the target TV, the local Art database read-only Recent table showed
+that manually choosing a personal photo increments its SelectedOrder, but
+a subsequent TV-to-Art transition increments the Samsung default item's
+SelectedOrder again. No database or firmware writes were made. The direct
+on-TV WebSocket controller was still timing out; PC browser status and
+selection worked. The browser connect event enumerated a distinct Art
+host client (isHost true). A read-only get_artmode_status request addressed
+to that client's dynamic ID rather than the literal 'host' returned on.
+The new controller uses the uniquely advertised distinct host ID, never
+hardcodes, stores or logs it, and fails closed if missing/invalid/self or
+ambiguous. Host disconnect terminates the channel. Diagnostics expose only
+host discovery status and event names. No auto retry of a manual request.
+The exact reason for the original timeout remains unknown; the direct
+host recipient is validated from PC only and must be retested on-device.
+Other features, including Fast CEC recovery, DNS and time probe are unchanged.
+Backup: backup/before-art-direct-host; integrated test branch:
+feature/local-art-direct-host (based on the hardware-tested CEC fast preview).
+No factory-reset/account setup solution and no sensor writes.

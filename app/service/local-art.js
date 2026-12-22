@@ -28,8 +28,18 @@ Gate.prototype.event=function(d,now){
     var eligible=!!this.until&&now<=this.until&&d.is_shown==='Yes'&&typeof d.content_id==='string'&&/^SAM[-_]/.test(d.content_id);
     this.until=0;return eligible;
 };
+// The TV supplies a new host identifier per channel; do not persist or expose it.
+function hostClient(data){
+    if(!data||typeof data.id!=='string'||!Array.isArray(data.clients))return {id:null,reason:'invalid-connect'};
+    var hosts=data.clients.filter(function(c){return c&&c.isHost===true;});
+    if(hosts.length!==1)return {id:null,reason:hosts.length?'ambiguous':'missing'};
+    var id=hosts[0].id;
+    if(typeof id!=='string'||!/^[a-zA-Z0-9._:-]{1,128}$/.test(id))return {id:null,reason:'invalid-id'};
+    if(id===data.id)return {id:null,reason:'self'};
+    return {id:id,reason:'found'};
+}
 function Channel(onEvent,onClose,opts){
-    opts=opts||{};this.host=localHost(opts.hint);this.port=Number(opts.port)||8199;this.trace=[];
+    opts=opts||{};this.host=localHost(opts.hint);this.port=Number(opts.port)||8199;this.trace=[];this.hostId=null;
     var self=this;this.event=onEvent||function(){};this.onClose=onClose||function(){};
     this.buf=Buffer.alloc(0);this.parts=[];this.partBytes=0;this.closed=false;this.upgraded=false;this.ready=false;this.pending=null;
     this.key=crypto.randomBytes(16).toString('base64');
@@ -81,7 +91,14 @@ Channel.prototype.receive=function(b){
 };
 Channel.prototype.message=function(m){
     var self=this;if(this.trace)this.record(m.event);
-    if(m.event==='ms.channel.ready'&&!this.ready&&!this.readyTimer){this.readyTimer=setTimeout(function(){if(self.closed)return;self.ready=true;clearTimeout(self.timer);self.openOK();},2000);return;}
+    if(m.event==='ms.channel.connect'){
+        var h=hostClient(m.data);this.hostId=h.id;this.record('host:'+h.reason);return;
+    }
+    if(m.event==='ms.channel.clientDisconnect'){
+        var d0=m.data||{},left=d0.id||(d0.client&&d0.client.id);
+        if(this.hostId&&left===this.hostId){this.hostId=null;this.close(Error('Art host disconnected'+this.diagnostic()));return;}
+    }
+    if(m.event==='ms.channel.ready'&&!this.ready&&!this.readyTimer){this.readyTimer=setTimeout(function(){if(self.closed)return;if(!self.hostId){self.close(Error('No distinct Art host'+self.diagnostic()));return;}self.ready=true;clearTimeout(self.timer);self.openOK();},2000);return;}
     if(m.event==='ms.channel.unauthorized'||m.event==='ms.channel.timeOut'){this.close(Error('Art channel denied'));return;}
     if(m.event!=='d2d_service_message')return;
     var d=parse(m.data);if(!d||typeof d!=='object')return;
@@ -94,11 +111,12 @@ Channel.prototype.message=function(m){
 Channel.prototype.request=function(name,params){
     var self=this;return this.wait.then(function(){
         if(self.closed||self.pending)throw Error('Art channel busy or closed');
+        if(!self.hostId)throw Error('No distinct Art host'+self.diagnostic());
         return new Promise(function(ok,no){
             var id='vetro-'+crypto.randomBytes(12).toString('hex'),data=Object.assign({request:name},params||{},{id:id});
             self.record('sent:'+name);var timer=setTimeout(function(){self.pending=null;no(Error('Art request timed out: '+name+self.diagnostic()));},REQUEST_TIMEOUT);
             self.pending={id:id,ok:ok,no:no,timer:timer};
-            try{self.socket.write(remote.encodeFrame(JSON.stringify({method:'ms.channel.emit',params:{event:'art_app_request',to:'host',data:JSON.stringify(data)}})));}catch(e){clearTimeout(timer);self.pending=null;no(e);}
+            try{self.socket.write(remote.encodeFrame(JSON.stringify({method:'ms.channel.emit',params:{event:'art_app_request',to:self.hostId,data:JSON.stringify(data)}})));}catch(e){clearTimeout(timer);self.pending=null;no(e);}
         });
     });
 };
@@ -138,4 +156,4 @@ Controller.prototype.inspect=function(){return this.run(function(c){
     var r={};return c.request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return c.request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return c.request('get_artmode_settings').then(function(s){r.settings=settings(s);},function(e){r.settings=[];r.settingsError=e.message;});}).then(function(){return r;});
 });};
 Controller.prototype.show=function(id){if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(c){return c.request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return c.request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return select(c,id);}).then(function(){return {ok:true};});});};
-module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl};
+module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient};
