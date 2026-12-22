@@ -122,39 +122,125 @@ Channel.prototype.request=function(name,params){
     });
 };
 function select(c,id){if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return c.request('select_image',{content_id:id,category_id:CATEGORY,show:true});}
+// Only read native state. An Art API connection is opened on demand,
+// never to detect or produce a wakeup.
+var FRONT='memory/appfw/current_fullscreen_appid',SOURCE='memory/system/source_type',POWER='memory/pm/state';
+var NATIVE_READ=[FRONT,SOURCE,POWER].map(function(k){return '/usr/bin/buxton2ctl get memory '+k+' || exit 1';}).join('; ');
+function nativeState(text){
+    var v={};String(text||'').split('\n').forEach(function(line){
+        var m=/^\[memory\] (\S+) = (?:String|Int32): (.*)$/.exec(line.trim());if(m)v[m[1]]=m[2];
+    });
+    if(!v[FRONT]||v[SOURCE]===undefined||v[POWER]===undefined)return 'unknown';
+    if(v[FRONT]==='org.tizen.art-app'&&v[SOURCE]==='-1'){
+        if(v[POWER]==='1')return 'art-awake';
+        if(/^[345]$/.test(v[POWER]))return 'art-asleep';
+        return 'unknown';
+    }
+    return v[POWER]==='1'&&v[FRONT]!=='org.tizen.art-app'?'other':'unknown';
+}
+function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Controller(opts){
     opts=opts||{};var self=this;this.file=opts.file||'/opt/usr/home/owner/share/vetro-local-art.json';this.make=opts.make||function(e,c){return new Channel(e,c,{hint:self.hint,port:self.port});};
-    this.saved={enabled:false,photo:''};this.note='Disabled';this.connected=false;this.active=false;this.gate=new Gate();this.busy=false;this.last=null;
+    this.readNative=opts.readNative||function(){return Promise.reject(Error('Native power status unavailable'));};
+    this.ready=opts.ready||function(){return true;};this.rootConnected=opts.rootConnected||function(){return true;};this.now=opts.now||monotonic;this.delay=opts.delay||function(ms){return new Promise(function(ok){setTimeout(ok,ms);});};
+    this.saved={enabled:false,photo:''};this.note='Disabled';this.connected=false;this.active=false;this.busy=false;this.last=null;this.native='unknown';this.stable=null;this.events=[];this.gen=0;this.transition=null;this.operation=null;
     try{this.saved=config(JSON.parse(fs.readFileSync(this.file,'utf8')));}catch(e){if(e.code!=='ENOENT')this.note='Saved configuration unreadable; disabled';}
 }
 Controller.prototype.setAddress=function(hint,port){this.hint=hint;this.port=port;};
-Controller.prototype.status=function(){return {enabled:this.saved.enabled,photo:this.saved.photo,connected:this.connected,note:this.note,last:this.last};};
-Controller.prototype.start=function(){this.active=true;this.connect();};
-Controller.prototype.stop=function(){this.active=false;clearTimeout(this.retry);this.retry=null;this.gate=new Gate();if(this.channel){var c=this.channel;this.channel=null;c.close();}this.connected=false;};
-Controller.prototype.connect=function(){
-    var self=this;if(!this.active||!this.saved.enabled||this.channel)return;
-    this.note='Waiting for local Art API';this.gate=new Gate();
-    var c;try{c=this.make(function(d){
-        if(self.channel!==c||!self.saved.enabled)return;
-        if(self.gate.event(d,Date.now())){
-            if(self.busy||c.pending){self.note='Skipped while busy';return;}
-            select(c,self.saved.photo).then(function(){if(self.channel===c){self.last=new Date().toISOString();self.note='Photo restore acknowledged';}},function(e){if(self.channel===c)self.note=e.message;});
-        }
-    },function(e){
-        if(self.channel!==c)return;self.channel=null;self.connected=false;self.gate=new Gate();self.note=e.message;
-        if(self.active&&self.saved.enabled){self.retry=setTimeout(function(){self.retry=null;self.connect();},60000);if(self.retry.unref)self.retry.unref();}
-    });}catch(e){self.note=e.message;self.retry=setTimeout(function(){self.retry=null;self.connect();},60000);if(self.retry.unref)self.retry.unref();return;}this.channel=c;
-    c.wait.then(function(){if(self.channel===c){self.connected=true;self.note='Listening for native Art Mode transitions';}},function(){});
-};
+Controller.prototype.log=function(event){this.events.push({time:new Date().toISOString(),event:event});if(this.events.length>24)this.events.shift();};
+Controller.prototype.status=function(){return {enabled:this.saved.enabled,photo:this.saved.photo,connected:this.connected,note:this.note,last:this.last,native:this.native,events:this.events.slice()};};
+Controller.prototype.start=function(){this.active=true;this.schedule(0);};
+Controller.prototype.stop=function(){this.active=false;this.gen++;clearTimeout(this.timer);this.timer=null;this.transition=null;this.native='unknown';this.stable=null;this.cancel();};
+Controller.prototype.cancel=function(){var op=this.operation;if(op){op.cancelled=true;if(op.channel)op.channel.close();}this.connected=false;};
+Controller.prototype.schedule=function(ms){var self=this;clearTimeout(this.timer);if(!this.active||(!this.saved.enabled&&!this.busy))return;this.timer=setTimeout(function(){self.timer=null;self.tick();},ms);if(this.timer.unref)this.timer.unref();};
 Controller.prototype.save=function(p){
-    var next=config(p);atomic.write(fs,this.file,JSON.stringify(next),{mode:384});this.stop();this.saved=next;this.note=next.enabled?'Waiting for local Art API':'Disabled';this.start();return this.status();
+    var next=config(p);atomic.write(fs,this.file,JSON.stringify(next),{mode:384});this.stop();this.saved=next;this.note=next.enabled?'Waiting for native Art Mode transition':'Disabled';this.start();return this.status();
+};
+Controller.prototype.tick=function(){
+    var self=this,gen=this.gen;if(!this.active||(!this.saved.enabled&&!this.busy)||this.sampling)return Promise.resolve();
+    if(!this.rootConnected()){this.native='unknown';this.stable=null;this.transition=null;this.cancel();this.schedule(2500);return Promise.resolve();}
+    if(!this.ready()){this.schedule(1000);return Promise.resolve();}
+    this.sampling=true;
+    return Promise.resolve().then(function(){return self.readNative(function(){return self.active&&self.gen===gen;});}).then(function(s){
+        if(!self.active||self.gen!==gen)return;
+        var prev=self.native,previousStable=self.stable;self.native=s;
+        if(s!=='unknown')self.stable={state:s,at:self.now()};
+        else if(self.stable&&self.now()-self.stable.at>10000)self.stable=null;
+        if(prev!==s)self.log('Native state: '+s);
+        if(s!=='art-awake'){
+            self.transition=null;if(self.busy)self.cancel();
+            if(prev!==s&&self.saved.enabled)self.note=s==='art-asleep'?'Native Art standby; no Art connection':'Waiting for native Art Mode transition';
+            return;
+        }
+        var from=prev==='unknown'&&previousStable&&self.now()-previousStable.at<=10000?previousStable.state:prev;
+        if(self.saved.enabled&&(from==='art-asleep'||from==='other')){
+            self.transition={due:self.now()+1500,expires:self.now()+15000};self.log(from==='art-asleep'?'Native Art wake detected':'Native Art entry detected');
+            self.note='Waiting for Art display to settle';
+        }
+        if(!self.transition)return;
+        if(self.now()>self.transition.expires){self.transition=null;self.note='Art transition expired';return;}
+        if(!self.busy&&self.now()>=self.transition.due){
+            self.transition=null;self.restore().catch(function(){});
+        }
+    }).catch(function(e){if(self.gen===gen){self.native='unknown';self.stable=null;self.transition=null;self.cancel();if(self.saved.enabled)self.note='Native state unavailable; no Art writes';self.log('Native state read failed');}})
+      .finally(function(){self.sampling=false;if(self.active&&(self.saved.enabled||self.busy))self.schedule(self.transition?500:2500);});
 };
 Controller.prototype.run=function(fn){
-    var self=this;if(this.busy)return Promise.reject(Error('Art operation already in progress'));this.busy=true;
-    var c;return Promise.resolve().then(function(){c=self.make();return c.wait;}).then(function(){return fn(c);}).then(function(d){if(c)c.close();self.busy=false;return d;},function(e){if(c)c.close();self.busy=false;throw e;});
+    var self=this;if(this.busy)return Promise.reject(Error('Art operation already in progress'));
+    var op={cancelled:false,channel:null};this.busy=true;this.operation=op;
+    function live(){return !op.cancelled&&self.operation===op;}
+    function awake(){
+        if(!live())return Promise.reject(Error('Art operation cancelled'));
+        return Promise.resolve().then(function(){return self.readNative(live);}).then(function(s){if(!live()||s!=='art-awake')throw Error('Art screen is not confirmed awake');});
+    }
+    function request(name,params){return awake().then(function(){if(!live())throw Error('Art operation cancelled');return op.channel.request(name,params);});}
+    function finish(){if(op.channel)op.channel.close();if(self.operation===op){self.operation=null;self.connected=false;self.busy=false;if(self.active&&self.saved.enabled)self.schedule(0);}}
+    if(this.active&&!this.timer&&!this.sampling)this.schedule(2500);
+    return awake().then(function(){
+        if(!live())throw Error('Art operation cancelled');
+        op.channel=self.make(function(d){
+            if(!live())return;
+            if(d.event==='go_to_standby'){self.log('Art event: go_to_standby');self.cancel();return;}
+            if(d.event==='art_mode_changed')self.log('Art event: mode '+(d.status==='on'?'on':d.status==='off'?'off':'unknown'));
+            if(d.event==='wakeup')self.log('Art event: wakeup');
+            if(d.event==='image_selected')self.log('Art event: image selected '+(own(d.content_id)?'personal':/^SAM[-_]/.test(String(d.content_id||''))?'Samsung':'other'));
+        });
+        return op.channel.wait;
+    }).then(function(){
+        if(!live())throw Error('Art operation cancelled');self.connected=true;return fn(request);
+    }).then(function(d){finish();return d;},function(e){finish();throw e;});
 };
-Controller.prototype.inspect=function(){return this.run(function(c){
-    var r={};return c.request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return c.request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return c.request('get_artmode_settings').then(function(s){r.settings=settings(s);},function(e){r.settings=[];r.settingsError=e.message;});}).then(function(){return r;});
+function current(request){return request('get_current_artwork').then(function(d){return String(d.content_id||'');});}
+function selectVerified(request,id,delay){
+    if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));
+    var acknowledged=true;
+    return request('select_image',{content_id:id,category_id:CATEGORY,show:true}).catch(function(e){
+        // A timeout does not prove selection failed. Never resend; verify only.
+        if(!/Art request timed out: select_image/.test(e.message))throw e;acknowledged=false;
+    }).then(function(){return delay(1000);}).then(function(){return current(request);}).then(function(shown){
+        if(shown===id)return {ok:true,acknowledged:acknowledged};
+        return delay(1000).then(function(){return current(request);}).then(function(second){if(second!==id)throw Error('Selected photo not confirmed by Art API');return {ok:true,acknowledged:acknowledged};});
+    });
+}
+Controller.prototype.restore=function(){
+    var self=this,gen=this.gen,id=this.saved.photo;
+    this.note='Checking artwork after native Art wake or entry';
+    return this.run(function(request){
+        return current(request).then(function(shown){
+            if(own(shown))return self.delay(1500).then(function(){return current(request);});
+            return shown;
+        }).then(function(shown){
+            if(own(shown))return {skipped:true};
+            if(!/^SAM[-_]/.test(shown))throw Error('Current artwork unknown; no automatic write');
+            return selectVerified(request,id,self.delay);
+        });
+    }).then(function(r){
+        if(self.gen===gen&&self.saved.enabled){self.note=r.skipped?'Personal artwork already selected':'Personal artwork verified by Art API';if(!r.skipped)self.last=new Date().toISOString();self.log(self.note);}
+        return r;
+    },function(e){if(self.gen===gen&&self.saved.enabled){self.note=e.message;self.log('Automatic restoration stopped');}throw e;});
+};
+Controller.prototype.inspect=function(){return this.run(function(request){
+    var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return request('get_artmode_settings').then(function(s){r.settings=settings(s);},function(e){r.settings=[];r.settingsError=e.message;});}).then(function(){return r;});
 });};
-Controller.prototype.show=function(id){if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(c){return c.request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return c.request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return select(c,id);}).then(function(){return {ok:true};});});};
-module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient};
+Controller.prototype.show=function(id){var self=this;if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(request){return request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return selectVerified(request,id,self.delay);});});};
+module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified};

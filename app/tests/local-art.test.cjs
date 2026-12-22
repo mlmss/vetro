@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('assert'), fs=require('fs'), os=require('os'), path=require('path');
-const {Gate,Controller,config,photos,settings,Channel,localHost,maskedControl,hostClient}=require('../service/local-art.js');
+const {Gate,Controller,config,photos,settings,Channel,localHost,maskedControl,hostClient,nativeState,selectVerified}=require('../service/local-art.js');
 const on={event:'art_mode_changed',status:'on'},off={event:'art_mode_changed',status:'off'},fallback={event:'image_selected',content_id:'SAM-F9999',is_shown:'Yes'},own={event:'image_selected',content_id:'MY_F1234',is_shown:'Yes'};
 let g=new Gate();
 assert(!g.event(fallback,100));
@@ -49,15 +49,36 @@ ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_
  assert.equal((await sender.request('get_artmode_status')).value,'on');
  sender.hostId=null;await assert.rejects(sender.request('get_artmode_status'),/No distinct Art host/);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-art-test-')),file=path.join(dir,'state.json');
- let connections=[],requests=[];
- function make(event,closed){let c={wait:Promise.resolve(),event,request:(n,p)=>{requests.push([n,p]);return Promise.resolve({event:n});},close:()=>{if(closed)closed(Error('closed'));}};connections.push(c);return c;}
+ let connections=[],requests=[],state='art-asleep',now=0,artwork='SAM-F9999';
+ function make(event){let c={wait:Promise.resolve(),event,request:(n,p)=>{requests.push([n,p]);if(n==='get_current_artwork')return Promise.resolve({content_id:artwork});if(n==='select_image'){artwork=p.content_id;return Promise.resolve({event:n});}if(n==='get_artmode_status')return Promise.resolve({value:'on'});if(n==='get_content_list')return Promise.resolve({content_list:[{content_id:'MY_F1234',category_id:'MY-C0002'}]});return Promise.resolve({data:[]});},close:()=>{c.closed=true;}};connections.push(c);return c;}
+ const raw=(p,app='org.tizen.art-app',src=-1)=>'[memory] memory/appfw/current_fullscreen_appid = String: '+app+'\n[memory] memory/system/source_type = Int32: '+src+'\n[memory] memory/pm/state = Int32: '+p;
+ assert.equal(nativeState(raw(4)),'art-asleep');assert.equal(nativeState(raw(1)),'art-awake');assert.equal(nativeState(raw(1,'org.tizen.tv-viewer',13)),'other');assert.equal(nativeState(raw(2)),'unknown');
+ async function finish(a){for(let i=0;i<30&&a.busy;i++)await new Promise(setImmediate);assert(!a.busy);}
  try{
-  let a=new Controller({file,make});a.start();assert.equal(connections.length,0);
-  a.save({enabled:true,photo:'MY_F1234'});assert.equal(connections.length,1);
-  let c=connections[0];c.event(fallback);assert.equal(requests.length,0);
-  c.event(on);c.event(fallback);c.event(fallback);assert.equal(requests.length,1);assert.deepStrictEqual(requests[0],['select_image',{content_id:'MY_F1234',category_id:'MY-C0002',show:true}]);
-  await Promise.resolve();a.save({enabled:false,photo:'MY_F1234'});c.event(off);c.event(on);c.event(fallback);assert.equal(requests.length,1);assert.equal(a.status().enabled,false);
-  assert.equal(new Controller({file,make}).status().enabled,false);a.stop();
+  let a=new Controller({file,make,readNative:async()=>state,now:()=>now,delay:async()=>{}});a.schedule=()=>{};a.start();assert.equal(connections.length,0);
+  a.save({enabled:true,photo:'MY_F1234'});await a.tick();assert.equal(connections.length,0);assert.equal(a.native,'art-asleep');
+  await assert.rejects(a.show('MY_F1234'),/not confirmed awake/);assert.equal(connections.length,0);
+  state='art-awake';await a.tick();assert.equal(connections.length,0);now+=1600;await a.tick();await finish(a);
+  assert.equal(requests.filter(x=>x[0]==='select_image').length,1);assert.equal(artwork,'MY_F1234');assert.equal(a.note,'Personal artwork verified by Art API');assert(connections[0].closed);
+  await a.tick();assert.equal(connections.length,1);
+  // New sleep / wake: no connection while asleep, and no write when own art stays selected.
+  state='art-asleep';await a.tick();assert.equal(connections.length,1);
+  state='unknown';now+=1000;await a.tick();state='art-awake';await a.tick();now+=1600;await a.tick();await finish(a);
+  assert.equal(requests.filter(x=>x[0]==='select_image').length,1);assert.equal(a.note,'Personal artwork already selected');
+  state='other';await a.tick();artwork='SAM-F9999';state='art-awake';await a.tick();now+=1600;await a.tick();await finish(a);assert.equal(requests.filter(x=>x[0]==='select_image').length,2);
+  // Sleeping before due cancels, even when default art is present.
+  state='art-asleep';await a.tick();state='art-awake';await a.tick();state='art-asleep';now+=1600;await a.tick();assert.equal(requests.filter(x=>x[0]==='select_image').length,2);
+  a.save({enabled:false,photo:'MY_F1234'});assert.equal(new Controller({file,make}).status().enabled,false);
+  state='art-awake';artwork='SAM-F9999';assert((await a.show('MY_F1234')).ok);assert.equal(artwork,'MY_F1234');
+  assert.equal(requests.filter(x=>x[0]==='select_image').length,3);a.stop();
+  // A standby event while the channel is opening must cancel before a write.
+  state='art-awake';let release,opening;
+  const cancelled=new Controller({file,readNative:async()=>state,delay:async()=>{},make(event){opening={wait:new Promise(ok=>release=ok),event,request(){assert.fail('request after standby');},close(){this.closed=true;release();}};return opening;}});
+  cancelled.schedule=()=>{};cancelled.start();const pending=cancelled.show('MY_F1234');
+  await new Promise(setImmediate);assert(opening);state='art-asleep';await cancelled.tick();
+  await assert.rejects(pending,/cancelled/);assert(opening.closed);cancelled.stop();
+  let writes=0;assert((await selectVerified(async(n)=>{if(n==='select_image'){writes++;throw Error('Art request timed out: select_image');}return {content_id:'MY_F1234'};},'MY_F1234',async()=>{})).ok);assert.equal(writes,1);
+  await assert.rejects(selectVerified(async(n)=>{if(n==='select_image')writes++;return {content_id:'SAM-F9999'};},'MY_F1234',async()=>{}),/not confirmed/);assert.equal(writes,2);
  }finally{fs.unlinkSync(file);fs.rmdirSync(dir);}
  console.log('Local Art: gate, private photo validation, request correlation, persistence, opt-in and stop passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

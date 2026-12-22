@@ -62,7 +62,12 @@ var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
 var localTimeProbe = new (require('./local-time.js').Probe)();
-var localArt = new (require('./local-art.js').Controller)();
+var artModule = require('./local-art.js');
+var localArt = new artModule.Controller({
+    rootConnected:function(){return platform.status().agent.connected;},
+    readNative:function(guard){return agentExecute(artModule.NATIVE_READ,3000,guard).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return artModule.nativeState(r.stdout);});},
+    ready:function(){return platform.status().agent.connected&&queuedCommands===0;}
+});
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an

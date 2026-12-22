@@ -136,3 +136,43 @@ it does not yet establish cold-boot behavior, browser-closed behavior
 independently, sensor/night/sleep behavior or activation after factory
 reset. Keep the hardware-tested code revision backed up at
 backup/art-host-confirmed-build. No code change in this documentation update.
+
+## Native wake/on-demand transport preview (2026-12-22)
+Owner confirmed brightness, night and motion behavior initially appeared
+normal, but after a natural sleep/wake the default Samsung image remained.
+With a separate PC websocket probe, wake was delayed; closing it and
+disabling restoration did not immediately wake the already sleeping TV.
+Later the TV did wake; manual disable/reload/show restored the photo.
+A controller timeout included unmatched image_selected and art_mode_changed
+events after the select request. These are observations, not proof of cause.
+The previous controller's wake gate excluded wake events and it kept a
+permanent channel open, with manual actions creating another channel.
+
+This preview replaces permanent Art connections with short, serialized
+on-demand sessions. When enabled Vetro reads native Art app/source/power
+state through the existing root agent every ~2.5 seconds (0.5 seconds for
+an observed wake/entry settling window, excluding command/queue time).
+Only a confirmed native Art awake state (pm=1) is eligible; pm=3/4/5 while
+in Art is standby. Native other->Art awake and Art asleep->awake trigger
+a bounded one-shot after 1.5 seconds. Startup with unknown previous state
+does not trigger a write. A short ambiguous native state may bridge a
+transition (10s max). The state is rechecked before opening any Art socket
+and before each API request; a sampled non-awake state cancels the active
+session. No Art connection is intentionally held in standby. Sampling is
+read-only and there are no wake, power or sensor commands. A race with
+native sleep between last check and already dispatched command remains
+possible. Deep suspend or missed native states may miss an opportunity.
+The native power polling itself still requires hardware validation.
+The controller reads get_current_artwork before restoring, selects only
+if the current ID is a Samsung default, verifies the requested ID via
+read-only API (including after a selection timeout), never repeats a
+selection command, and closes the session. Manual inspect/show use the
+same serialized on-demand mechanism, and show now requires actual
+verification via API rather than just acknowledgment. The API's reported
+selection is not proof of visible panel content. Status includes bounded
+in-memory event categories/native state, no full payloads or client IDs.
+No data or firmware changes. DNS, NTP, CEC untouched. Test normal entry,
+natural motion wake, night sleep/wake, and whether the TV remains asleep
+without movement. If wake or restoration regresses, disable restoration
+and reinstall the hardware-tested backup if needed. Backup:
+backup/before-art-native-wake. Host tests use fake native state and API.
