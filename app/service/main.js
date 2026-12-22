@@ -1635,8 +1635,8 @@ var server = http.createServer(function (req, res) {
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
         if (url === '/cec-repair') return readJsonBody(req,res,function(p){
-            if(!p||typeof p.enabled!=='boolean')return serveJson(res,{error:'Expected enabled boolean'},400);
-            try{serveJson(res,cecRepair.save(p.enabled));}catch(e){serveJson(res,{error:e.message},503);}
+            if(!p||typeof p.enabled!=='boolean'||(p.fast!==undefined&&typeof p.fast!=='boolean'))return serveJson(res,{error:'Expected enabled and optional fast booleans'},400);
+            try{serveJson(res,cecRepair.save(p.enabled,p.fast));}catch(e){serveJson(res,{error:e.message},503);}
         });
         if (url === '/local-art') return readJsonBody(req,res,function(p){
             localArt.setAddress(req.socket&&req.socket.localAddress,PORT);

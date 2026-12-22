@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),path=require('path'),os=require('os'),cp=require('child_process');
-const {Repair,Gate,state,READ,REPAIR}=require('../service/cec-repair.js');
+const {Repair,Gate,state,READ,REPAIR,FAST_REPAIR,VERIFY}=require('../service/cec-repair.js');
 const sample=(app,src,power='1',text='SOURCE_TYPE_HDMI1')=>[
  '[memory] memory/appfw/current_fullscreen_appid = String: '+app,
  '[memory] memory/system/source_type = Int32: '+src,
@@ -31,7 +31,7 @@ case "$1" in
 esac
 `);
 const mark=path.join(temp,'sent');
-function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/bin/buxton2ctl',buxton)],{encoding:'utf8',env:{...process.env,PATH:temp+':'+process.env.PATH,MARK:mark,SCENARIO:scenario}});}
+function shell(scenario,command=REPAIR){return cp.execFileSync('sh',['-c',command.replace('/usr/bin/buxton2ctl',buxton)],{encoding:'utf8',env:{...process.env,PATH:temp+':'+process.env.PATH,MARK:mark,SCENARIO:scenario}});}
 (async()=>{
  try{
  assert.match(shell('active'),/SKIP\|active-source/);assert(!fs.existsSync(mark));
@@ -40,6 +40,10 @@ function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/
  assert.match(shell('nubert'),/WAIT\|Kodi-not-listed/);assert(!fs.existsSync(mark));
  const noArc=shell('arc-wait');assert.match(noArc,/SENT\|i 0/);assert.match(noArc,/ARC\|i 0/);assert(fs.existsSync(mark));fs.unlinkSync(mark);
  assert.match(shell('one-kodi'),/SENT\|i 0/);fs.unlinkSync(mark);
+ assert(!FAST_REPAIR.includes('GetDeviceCount'));assert(!VERIFY.includes('SetDeviceStreamPathByHdmiPort'));
+ assert.match(shell('active',FAST_REPAIR),/SKIP\|active-source/);assert(!fs.existsSync(mark));
+ assert.match(shell('empty',FAST_REPAIR),/SENT\|i 0/);assert(fs.existsSync(mark));fs.unlinkSync(mark);
+ assert.match(shell('normal',VERIFY),/HAS\|i 0/);assert(!fs.existsSync(mark));
  const result=shell('normal');assert.match(result,/SENT\|i 0/);assert.match(result,/HAS\|i 1/);assert(fs.existsSync(mark));
  const responses=[art,hdmi,hdmi];let calls=[];
  const r=new Repair({file:path.join(temp,'config'),execute:async cmd=>{calls.push(cmd);return {exit_code:0,stdout:cmd===READ?responses.shift():result};}});
@@ -77,6 +81,28 @@ function shell(scenario){return cp.execFileSync('sh',['-c',REPAIR.replace('/usr/
  const active=controller('active',[art,hdmi,hdmi],['SKIP|active-source-present-or-unknown']);
  await active.c.tick();await active.c.tick();await active.c.tick();
  assert.equal(active.log.filter(x=>x===REPAIR).length,1);
+
+ const early='SENT|i 0\nACTIVE|is 0 ""\nHAS|i 1\nARC|i 0';
+ const blank='ACTIVE|is 0 ""\nHAS|i 1\nARC|i 0';
+ const verified='ACTIVE|is 0 "Kodi"\nHAS|i 1\nARC|i 1';
+ const fast=controller('fast',[art,hdmi,hdmi,hdmi,hdmi],[early,blank,verified]);
+ fast.c.save(true,true);
+ assert.equal(new Repair({file:fast.c.file}).fast,true);
+ await fast.c.tick();await fast.c.tick();assert.match(fast.c.note,/waiting for Kodi source/);
+ assert.equal(fast.log.filter(x=>x===FAST_REPAIR).length,1);
+ await fast.c.tick();await fast.c.tick();await fast.c.tick();
+ assert.equal(fast.log.filter(x=>x===FAST_REPAIR).length,1);
+ assert.equal(fast.log.filter(x=>x===VERIFY).length,2);
+ assert.equal(fast.log.filter(x=>x===REPAIR).length,0);
+ assert.equal(fast.c.note,'Kodi CEC source verified');
+ fast.c.save(true,false);assert.equal(new Repair({file:fast.c.file}).fast,false);
+ const fastExpired=controller('fast-expired',[art,hdmi,hdmi],[early]);fastExpired.c.save(true,true);
+ await fastExpired.c.tick();await fastExpired.c.tick();now+=15001;await fastExpired.c.tick();
+ assert.match(fastExpired.c.note,/not verified before timeout/);
+ assert.equal(fastExpired.log.filter(x=>x===FAST_REPAIR).length,1);
+ assert.equal(fastExpired.log.filter(x=>x===VERIFY).length,0);
+ const oldConfig=path.join(temp,'old-config');fs.writeFileSync(oldConfig,'{"enabled":true}');
+ assert.equal(new Repair({file:oldConfig}).fast,false);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
  console.log('CEC repair tests passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});

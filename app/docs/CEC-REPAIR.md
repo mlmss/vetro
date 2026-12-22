@@ -10,6 +10,24 @@ receiver is on port 3. A manual call to
 almost immediately without an observed sound change. That one-off test is
 hardware evidence; the automation itself still needs hardware testing.
 
+## Optional fast recovery (fourth preview)
+Manual hardware test dispatched the same port-1 command immediately on return
+to HDMI1, while the CEC count was 0. The setter returned i 0, HasActiveSource
+became i 1, but the active device name was initially empty and ARC reported
+0. User observed remote operation after about five seconds instead of ten;
+audio remained unchanged. This is a one-off hardware result, not a guarantee.
+New optional Fast CEC recovery mode assumes Kodi is permanently connected
+to HDMI1 and explicitly skips device enumeration. The default and migrated
+settings retain standard recovery, which verifies the device list before
+writing. Both require the native Art-to-HDMI1 transition, the correct viewer
+and power state, CEC enabled, and no active source. After the fast command,
+Vetro checks the source read-only for up to 15 seconds; it does not repeat
+the setter or fall back automatically if verification fails. Switch to
+Standard recovery in the dashboard if needed. ARC remains informational.
+Backup: backup/before-cec-fast-mode. No other Vetro features changed.
+Test fast on the TV with receiver on ARC and when another receiver input is
+selected, and revert to standard if audio, input or remote behavior regresses.
+
 ## ARC-independent repair (third preview)
 The second preview succeeded on the target hardware, with ARC audio preserved,
 but the reported transition still took about ten seconds. The owner clarified
