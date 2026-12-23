@@ -9,7 +9,17 @@ var SHELL=[
  'display(){ busctl --timeout=2 --no-pager call org.tizen.system.deviced /Org/Tizen/System/DeviceD/Display org.tizen.system.deviced.display "$1"; }',
  'readstate(){ get '+F+'; get '+P+'; display GetAmbientMode; display GetAmbientType; display GetScreenState; display GetState; }'
 ].join('\n');
-var READ=SHELL+'\nreadstate';
+// Preserve the six stdout reads and the final exit code. Label each read on
+// stderr so missing output or a D-Bus failure is diagnosable without extra polling.
+var READ=SHELL+'\n'+[
+ 'report(){ label="$1"; shift; "$@"; result=$?; printf "VETRO_READ %s exit=%s\\n" "$label" "$result" >&2; return "$result"; }',
+ 'report foreground /usr/bin/buxton2ctl get memory '+F,
+ 'report pm /usr/bin/buxton2ctl get memory '+P,
+ 'report ambient-mode display GetAmbientMode',
+ 'report ambient-type display GetAmbientType',
+ 'report screen-state display GetScreenState',
+ 'report display-state display GetState'
+].join('\n');
 var GUARD=SHELL+'\n'+[
  '[ "$(get '+F+')" = "[memory] '+F+' = String: org.tizen.art-app" ] || exit 3',
  '[ "$(get '+P+')" = "[memory] '+P+' = Int32: 4" ] || exit 3',
@@ -68,9 +78,24 @@ Gate.prototype.sample=function(state,now,eligible){
 function quote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Recovery(opts){
- this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=6;this.dry=true;this.note='Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;
+ this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=6;this.dry=true;this.note='Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;
 }
-Recovery.prototype.status=function(){return {enabled:this.enabled,dry:this.dry,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent};};
+Recovery.prototype.status=function(){return {enabled:this.enabled,dry:this.dry,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown};};
+// Local, bounded, in-memory trace. Deduplicate steady states; keep the most
+// recent unrecognized snapshot independently even if the remaining ring fills.
+function boundedOutput(v){var q=String(v||'').trim();return q.length>2048?q.slice(0,2048)+' [truncated]':q;}
+Recovery.prototype.recordState=function(r,state){
+ var sample={state:state,exit:r&&typeof r.exit_code==='number'?r.exit_code:null,timedOut:!!(r&&r.timed_out),stdout:boundedOutput(r&&r.stdout),stderr:boundedOutput(r&&r.stderr)};
+ var previous=this.trace[this.trace.length-1],now=new Date().toISOString();
+ if(previous&&previous.state===sample.state&&previous.exit===sample.exit&&previous.timedOut===sample.timedOut&&previous.stdout===sample.stdout&&previous.stderr===sample.stderr){
+  previous.last=now;previous.count++;
+  if(state==='unknown')this.lastUnknown=previous;
+  return;
+ }
+ sample.first=now;sample.last=now;sample.count=1;this.trace.push(sample);
+ if(this.trace.length>12)this.trace.shift();
+ if(state==='unknown')this.lastUnknown=sample;
+};
 Recovery.prototype.stop=function(note){this.gen++;this.enabled=false;clearTimeout(this.timer);clearTimeout(this.connectTimer);if(this.cancelConnect)this.cancelConnect();this.cancelConnect=null;this.timer=null;this.connectTimer=null;this.remotes.forEach(function(r){r.stop();});this.remotes=[];if(this.socket)this.socket.destroy();if(this.server)this.server.close();this.socket=null;this.server=null;this.sample=null;this.gate=new Gate();this.note=note||'Disabled';};
 Recovery.prototype.power=function(event){if(this.enabled&&event.code===116&&(event.action==='down'||event.action==='repeat')){this.gate.power(this.now());this.note='Physical power key: recovery blocked until awake again';}};
 Recovery.prototype.healthy=function(){return this.available()&&this.remotes.length>0&&this.remotes.every(function(r){return r.status().policy.connected;})&&this.socket&&!this.socket.destroyed&&this.sample&&this.now()-this.sample.at<=1500;};
@@ -80,10 +105,12 @@ Recovery.prototype.start=function(threshold,dry){
  if(!Number.isInteger(threshold)||threshold<1||threshold>100||typeof dry!=='boolean')return Promise.reject(Error('Expected raw light threshold 1–100 and dry-run boolean'));
  if(this.enabled)return Promise.reject(Error('Stop the previous wake trial first'));
  if(!this.available())return Promise.reject(Error('Root or passive remote monitoring unavailable; stop the Remapper listener/interception first'));
- this.enabled=true;this.threshold=threshold;this.dry=dry;this.gate=new Gate();this.sent=0;this.last=null;this.note='Starting passive listeners';this.until=this.now()+2*60*60*1000;var gen=++this.gen;
+ this.enabled=true;this.threshold=threshold;this.dry=dry;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.note='Starting passive listeners';this.until=this.now()+2*60*60*1000;var gen=++this.gen;
  function current(){return self.enabled&&self.gen===gen;}
  return this.execute(READ,12000,current).then(function(r){
-  if(!current()||decode(r)!=='awake')throw Error('Start the trial while Art Mode is visibly awake');
+  if(!current())throw Error('Wake trial stopped');
+  var state=decode(r);self.recordState(r,state);
+  if(state!=='awake')throw Error('Start the trial while Art Mode is visibly awake');
   return self.inventory();
  }).then(function(list){
   if(!current()||!self.available())throw Error('Remote monitoring unavailable');
@@ -140,9 +167,11 @@ Recovery.prototype.tick=function(){
   return self.inventory().then(function(list){if(list.filter(function(d){return d.selectable;}).map(function(d){return d.node;}).sort().join('|')!==self.nodes)throw Error('Physical remote inventory changed');self.nextInventory=self.now()+15000;});
  }).then(function(){if(!live())throw Error('Monitoring unavailable');return self.execute(READ,12000,live);}).then(function(r){
   if(!live())throw Error('Monitoring unavailable');
-  var state=decode(r),eligible=self.eligible(),wake=self.gate.sample(state,self.now(),eligible);
+  var state=decode(r);self.recordState(r,state);
+  var eligible=self.eligible(),wake=self.gate.sample(state,self.now(),eligible);
   self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode'));
   if(!self.gate.armed&&self.gate.history.length)self.note+=' · path: '+self.gate.history.join(' > ');
+  if(!self.gate.armed&&self.lastUnknown)self.note+=' · Native diagnostic captured; read /art-wake';
   if(!wake)return;
   self.last=new Date().toISOString();
   if(self.dry){self.note='Dry run: would wake now';return self.stop('Dry run confirmed: would wake (no key sent)');}
