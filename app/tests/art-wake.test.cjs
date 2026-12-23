@@ -1,0 +1,20 @@
+'use strict';
+const assert=require('assert').strict, {Gate,decode,GUARD,Recovery}=require('../service/art-wake.js');
+const awake={exit_code:0,stdout:'[memory] memory/appfw/current_fullscreen_appid = String: org.tizen.art-app\n[memory] memory/pm/state = Int32: 1\ns "fullpower"\ni 4\ni 1\ns "lcdon"\n'};
+const asleep={exit_code:0,stdout:awake.stdout.replace('Int32: 1','Int32: 4').replace('fullpower','lowpower').replace('i 1\ns "lcdon"','i 0\ns "suspend"')};
+assert.equal(decode(awake),'awake');assert.equal(decode(asleep),'asleep');assert.equal(decode({exit_code:0,stdout:''}),'unknown');
+assert.equal(decode({...asleep,stdout:asleep.stdout.replace('org.tizen.art-app','com.samsung.tv.csfs')}),'other');
+assert.equal(decode({...asleep,stdout:asleep.stdout.replace('i 4','i 3')}),'unknown');
+function arm(){const g=new Gate();g.sample('awake',0,false);g.sample('awake',5000,false);assert(g.armed);return g;}
+let g=new Gate();assert.equal(g.sample('asleep',0,true),false);assert.equal(g.sample('asleep',30000,true),false);
+g=arm();assert.equal(g.sample('asleep',6000,true),false);assert.equal(g.sample('asleep',10999,true),false);assert.equal(g.sample('asleep',11000,true),true);assert.equal(g.sample('asleep',20000,true),false);
+g=arm();g.sample('asleep',6000,true);g.sample('asleep',9000,false);assert.equal(g.sample('asleep',11000,true),false);assert.equal(g.sample('asleep',16000,true),true);
+g=arm();g.power(5500);g.sample('asleep',6000,true);assert.equal(g.sample('asleep',15000,true),false);g.power(16000);g.sample('awake',17000,false);g.sample('awake',22000,false);assert(g.armed);
+g=arm();g.power(5500);g.sample('awake',12000,false);g.sample('awake',18000,false);assert(!g.armed);g.sample('asleep',19000,true);assert.equal(g.sample('asleep',25000,true),false);
+g=arm();g.sample('unknown',6000,true);assert.equal(g.sample('asleep',12000,true),false);
+g=arm();g.sample('asleep',6000,true);assert.equal(g.sample('awake',11000,true),false);
+assert.equal((GUARD.match(/input_keyevent/g)||[]).length,1);assert.match(GUARD,/GetAmbientMode/);assert.match(GUARD,/GetScreenState/);assert.doesNotMatch(GUARD,/ChangeAmbientMode|ChangeState|reboot/i);
+let now=0;let availability=true;
+const r=new Recovery({execute:()=>assert.fail('disabled must not execute'),inventory:()=>assert.fail(),available:()=>availability,ready:()=>true,now:()=>now});
+assert.equal(r.status().enabled,false);r.tick();assert.equal(r.status().sent,0);
+console.log('Art wake gate tests passed');

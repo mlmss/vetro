@@ -107,9 +107,70 @@ internal static class Program
         }
         lock(samples)return new{mode="sample",sensor=sensor.Public(),durationMs=watch.ElapsedMilliseconds,samples,invalid,dropped,cleanup=new{stop,unset,destroy},verifiedMeaning=false};
     }
+    // The stream only observes both sensors. It cannot issue TV commands.
+    // The service closes the loopback connection on disable; the helper also
+    // has a hard two-hour lifetime. No sensor attributes or system state writes.
+    static void StreamSensors(int port, string token)
+    {
+        if(port<1024||port>65535||token.Length!=48||!System.Text.RegularExpressions.Regex.IsMatch(token,"^[0-9a-f]{48}$"))
+            throw new InvalidOperationException("Invalid stream arguments");
+        var sensors=Inventory();
+        var motion=sensors.FindAll(s=>s.Type==1281&&s.Name=="MOTION_RF");
+        var light=sensors.FindAll(s=>s.Type==1284&&s.Name=="tv");
+        if(motion.Count!=1||light.Count!=1)throw new InvalidOperationException("Expected unique verified TV sensors");
+        var watch=Stopwatch.StartNew();
+        var handles=new IntPtr[2];var registered=new bool[2];var started=new bool[2];
+        var callbacks=new EventCallback[2];var last=new long[]{-1,-1};var values=new float[2];
+        try {
+            for(int i=0;i<2;i++){
+                int channel=i;
+                callbacks[i]=(s,p,u)=>{
+                    if(p==IntPtr.Zero)return;
+                    try{
+                        var e=Marshal.PtrToStructure<SensorEvent>(p);
+                        if(e.accuracy<2||e.values==null||e.value_count!=(channel==0?1:4))return;
+                        float v=e.values[0];if(float.IsNaN(v)||float.IsInfinity(v)||v<0||(channel==0&&v!=0&&v!=1))return;
+                        lock(last){values[channel]=v;last[channel]=watch.ElapsedMilliseconds;}
+                    }catch(Exception){}
+                };
+                Check(sensor_create_listener(i==0?motion[0].Handle:light[0].Handle,out handles[i]),"sensor_create_listener");
+                Check(sensor_listener_set_event_cb(handles[i],500,callbacks[i],IntPtr.Zero),"sensor_listener_set_event_cb");registered[i]=true;
+                Check(sensor_listener_start(handles[i]),"sensor_listener_start");started[i]=true;
+            }
+            using(var tcp=new System.Net.Sockets.TcpClient()){
+                tcp.SendTimeout=1000;tcp.Connect("127.0.0.1",port);
+                using(var writer=new System.IO.StreamWriter(tcp.GetStream(),new System.Text.UTF8Encoding(false)) {AutoFlush=true}){
+                    writer.WriteLine(token);
+                    long next=0;
+                    while(watch.ElapsedMilliseconds<7200000){
+                        for(int i=0;i<16&&g_main_context_iteration(IntPtr.Zero,0)!=0;i++){}
+                        long now=watch.ElapsedMilliseconds;
+                        if(now>=next){
+                            next=now+500;
+                            lock(last){
+                                if(last[0]>=0&&last[1]>=0)
+                                    writer.WriteLine(JsonSerializer.Serialize(new{motion=values[0],light=values[1],motionAge=now-last[0],lightAge=now-last[1]}));
+                            }
+                        }
+                        if(tcp.Client.Poll(0,System.Net.Sockets.SelectMode.SelectRead)&&tcp.Available==0)break;
+                        Thread.Sleep(20);
+                    }
+                }
+            }
+        }finally{
+            for(int i=1;i>=0;i--){
+                if(started[i])sensor_listener_stop(handles[i]);
+                if(registered[i])sensor_listener_unset_event_cb(handles[i]);
+                if(handles[i]!=IntPtr.Zero)sensor_destroy_listener(handles[i]);
+            }
+            GC.KeepAlive(callbacks);
+        }
+    }
+
     static int Main(string[] args)
     {
         try {
+            if(args.Length==3&&args[0]=="stream"&&int.TryParse(args[1],out int port)){StreamSensors(port,args[2]);return 0;}
             if(args.Length==1&&args[0]=="list") {
                 var pub=new List<object>();
                 foreach(var s in Inventory())pub.Add(s.Public());
