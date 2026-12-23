@@ -28,19 +28,34 @@ function decode(r){
  if(t[0]!=='[memory] '+F+' = String: org.tizen.art-app')return 'other';
  if(t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "lowpower"|i 4|i 0|s "suspend"')return 'asleep';
  if(t[1]==='[memory] '+P+' = Int32: 1'&&t.slice(2).join('|')==='s "fullpower"|i 4|i 1|s "lcdon"')return 'awake';
+ // DeviceD and VCONF are separate reads; their values need not change atomically.
+ // Only tolerate mixed known Art values, never incomplete reads or another app.
+ if((t[1]==='[memory] '+P+' = Int32: 1'||t[1]==='[memory] '+P+' = Int32: 4')&&
+    ['s "fullpower"','s "lowpower"'].includes(t[2])&&t[3]==='i 4'&&
+    ['i 0','i 1'].includes(t[4])&&['s "suspend"','s "lcdon"'].includes(t[5]))return 'transition';
  return 'unknown';
 }
-function Gate(){this.state='unknown';this.armed=false;this.awakeSince=null;this.waitSince=null;this.lastPower=null;this.needAway=false;this.attempted=false;}
-Gate.prototype.power=function(now){this.lastPower=now;this.armed=false;this.awakeSince=null;this.waitSince=null;if(this.state!=='asleep')this.needAway=true;};
+function Gate(){this.state='unknown';this.armed=false;this.awakeSince=null;this.waitSince=null;this.lastPower=null;this.needAway=false;this.attempted=false;this.transitionSince=null;this.history=[];this.blockReason='Not armed';}
+Gate.prototype.power=function(now){this.lastPower=now;this.blockReason='Physical power key';this.armed=false;this.awakeSince=null;this.waitSince=null;if(this.state!=='asleep')this.needAway=true;};
 Gate.prototype.sample=function(state,now,eligible){
  var old=this.state;this.state=state;
+ if(old!==state){this.history.push(state);if(this.history.length>8)this.history.shift();}
  if(state!=='awake')this.awakeSince=null;
- if(state==='unknown'){this.armed=false;this.waitSince=null;this.needAway=true;return false;}
- if(state==='other'){this.armed=false;this.waitSince=null;this.needAway=false;return false;}
+ if(state==='transition'){
+  if(this.transitionSince===null)this.transitionSince=now;
+  this.waitSince=null;
+  if(now-this.transitionSince>15000){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded 15 s';}
+  return false;
+ }
+ // Enforce the deadline even if the next sample arrives after a long gap.
+ if(this.transitionSince!==null&&now-this.transitionSince>15000){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded 15 s';}
+ this.transitionSince=null;
+ if(state==='unknown'){this.armed=false;this.waitSince=null;this.needAway=true;this.blockReason='Unrecognized native state';return false;}
+ if(state==='other'){this.armed=false;this.waitSince=null;this.needAway=false;this.blockReason='Left Art Mode';return false;}
  if(state==='awake'){
   if(old==='asleep'){this.needAway=false;this.attempted=false;}
   if(this.awakeSince===null)this.awakeSince=now;
-  if(!this.needAway&&now-this.awakeSince>=5000&&(this.lastPower===null||now-this.lastPower>=5000))this.armed=true;
+  if(!this.needAway&&now-this.awakeSince>=5000&&(this.lastPower===null||now-this.lastPower>=5000)){this.armed=true;this.blockReason='';}
   this.waitSince=null;return false;
  }
  // Only a sleep observed after confirmed awake can be acted on. Never arm on a black screen.
@@ -48,7 +63,7 @@ Gate.prototype.sample=function(state,now,eligible){
  if(!this.armed||this.attempted||!eligible){this.waitSince=null;return false;}
  if(this.waitSince===null)this.waitSince=now;
  if(now-this.waitSince<5000)return false;
- this.attempted=true;this.armed=false;return true;
+ this.attempted=true;this.armed=false;this.blockReason='Trial attempt';return true;
 };
 function quote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
@@ -126,7 +141,8 @@ Recovery.prototype.tick=function(){
  }).then(function(){if(!live())throw Error('Monitoring unavailable');return self.execute(READ,12000,live);}).then(function(r){
   if(!live())throw Error('Monitoring unavailable');
   var state=decode(r),eligible=self.eligible(),wake=self.gate.sample(state,self.now(),eligible);
-  self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):'Not confirmed Art Mode');
+  self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode'));
+  if(!self.gate.armed&&self.gate.history.length)self.note+=' · path: '+self.gate.history.join(' > ');
   if(!wake)return;
   self.last=new Date().toISOString();
   if(self.dry){self.note='Dry run: would wake now';return self.stop('Dry run confirmed: would wake (no key sent)');}
