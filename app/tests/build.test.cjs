@@ -24,20 +24,24 @@ const tunerRes = names.filter(name => name.startsWith('native/tuner/res/'));
 ['dock_bg', 'ring', 'shadow', 'solid'].forEach(base => assert.ok(!tunerRes.includes('native/tuner/res/' + base + '.png'), 'the old card material is no longer packaged: ' + base));
 assert.ok(tunerRes.every(name => /\.png$/.test(name)), 'only images are packaged from tuner/res');
 assert.ok(!names.some(name => /Tizen\.TV\.Broadcast\.TVService/i.test(name)), "Samsung's TV client is never packaged");
+// The optional helper is present only after the dedicated CI build. Require all three or none.
+const liveSensorPayload = ['native/SensorProbe.dll','native/SensorProbe.runtimeconfig.json','native/SensorProbe.deps.json'];
+const liveSensorPresent = liveSensorPayload.filter(name => require('fs').existsSync(require('path').join(__dirname,'..',name)));
+assert.ok(liveSensorPresent.length===0||liveSensorPresent.length===liveSensorPayload.length,'complete sensor helper payload');
 assert.deepEqual(names.filter(name => !name.startsWith('native/dock/res/') && !name.startsWith('native/tuner/res/')).sort(), [
     'LICENSE', 'THIRD_PARTY_NOTICES.md', 'notices/LICENSE-phosphor.txt',
     'config.xml', 'icon.png', 'index.html', 'native/TvState.dll', 'native/TvState.runtimeconfig.json', 'native/dashboard.html.gz', 'native/dotnet1720', 'native/libsystemd-shared-244.so', 'service/tv-state.js', 'service/volume-keys.js', 'service/key-routing.js', 'service/input-sources.js',
     'native/dock/tvlauncher-dotnet.dll', 'native/dock/tvlauncher-dotnet.runtimeconfig.json', 'service/dock.js', 'service/dock-catalog.js', 'service/dotnet.js',
     'native/tuner/vetro-tuner.dll', 'native/tuner/vetro-tuner.runtimeconfig.json', 'service/tuner.js', 'service/plugin-tuner.js', 'service/vetro-ui.js', 
     'service/auth.js', 'service/build-info.js', 'service/blocklist.js', 'service/exec-error.js', 'service/factory-apps.js', 'service/device-info.js', 'service/component-facts.js', 'service/about-photo.js','service/app-catalog.js', 'service/app-facts.js', 'service/app-groups.js','service/app-registry.js', 'service/atomic-file.js', 'service/physical-input.js', 'service/presence.js', 'service/apps.js', 'service/component-actions.js','service/control.js',     'service/debloat.js', 'service/diagnostic-report.js', 'service/firmware-key.js', 'service/report-key.js', 'service/report-crypto.js', 'service/hbbtv.js','service/home-order.js','service/home-cleanup.js','service/registry-version.js','service/local-dns.js','service/menu-settings.js','service/main.js',
-    'service/mqtt-bridge.js', 'service/mqtt.js', 'service/compat.js', 'service/package-info.js', 'service/performance-mode.js',
+    'service/native-art-settings.js', 'service/live-sensors.js', 'service/mqtt-bridge.js', 'service/mqtt.js', 'service/compat.js', 'service/package-info.js', 'service/performance-mode.js',
     'service/platform.js',
     'service/plugin-host.js',
     'service/plugin-launcher.js', 'service/disabled-ledger.js', 'service/restore.js',
     'service/updater.js', 'service/update-key.js', 'service/plugin-key.js', 'service/plugin-keys.js',
     'service/privacy.js', 'service/probe.js', 'service/quick-settings.js', 'service/quick-uninstall.js', 'service/quick-wins.js', 'service/keep-removed.js', 'service/leftovers.js', 'service/remap.js', 'service/remap-gestures.js',
     'service/samsung-remote.js', 'service/screen-controls.js', 'service/screen-status.js', 'service/service-metadata.js', 'service/settings.js', 'service/settings-backup.js', 'service/stale-service.js', 'service/system-monitor.js', 'service/systemd-lib.js','service/tv-settings.js','service/tvstore-onboot.js'
-].sort());
+].concat(liveSensorPresent).sort());
 // Pre-rendered native/dashboard.html.gz matches auth.decorate(dashboard()) byte for byte.
 {
     const gz = files.find(f => decodeURIComponent(f.uri) === 'native/dashboard.html.gz').data;
