@@ -3070,7 +3070,8 @@ function liveSensorRun(body){
    var clean=d.cleanup.stop===0&&d.cleanup.unset===0&&d.cleanup.destroy===0;
    $('liveSensorStatus').textContent=(clean?'Listener closed. ':'Cleanup returned an error; do not repeat until checked. ')+d.samples.length+' raw event(s). Values not yet interpreted.';
    $('liveSensorResult').textContent=d.samples.map(function(x){return (x.elapsedMs/1000).toFixed(2)+' s · ['+x.values.join(', ')+'] · accuracy '+x.accuracy}).join('\\n')||'No events received. This does not establish sensor meaning.';
-   $('liveSensorResult').textContent='Sensor: '+d.sensor.name+' · type '+d.sensor.type+' · index '+d.sensor.index+'\\n'+$('liveSensorResult').textContent;\n   $('liveSensorResult').textContent+='\\nCleanup: '+JSON.stringify(d.cleanup)+' · invalid: '+d.invalid+' · dropped: '+d.dropped;
+   $('liveSensorResult').textContent='Sensor: '+d.sensor.name+' · type '+d.sensor.type+' · index '+d.sensor.index+'\\n'+$('liveSensorResult').textContent;
+   $('liveSensorResult').textContent+='\\nCleanup: '+JSON.stringify(d.cleanup)+' · invalid: '+d.invalid+' · dropped: '+d.dropped;
    if(!clean){liveSensorCandidates=[]; }
   }
  },function(e){$('liveSensorStatus').textContent=e.message;}).finally(function(){sensorUiBusy(false)});
