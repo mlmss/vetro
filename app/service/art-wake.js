@@ -31,8 +31,8 @@ function decode(r){
  // DeviceD and VCONF are separate reads; their values need not change atomically.
  // Only tolerate mixed known Art values, never incomplete reads or another app.
  if((t[1]==='[memory] '+P+' = Int32: 1'||t[1]==='[memory] '+P+' = Int32: 4')&&
-    ['s "fullpower"','s "lowpower"'].includes(t[2])&&t[3]==='i 4'&&
-    ['i 0','i 1'].includes(t[4])&&['s "suspend"','s "lcdon"'].includes(t[5]))return 'transition';
+    (t[2]==='s "fullpower"'||t[2]==='s "lowpower"')&&t[3]==='i 4'&&
+    (t[4]==='i 0'||t[4]==='i 1')&&(t[5]==='s "suspend"'||t[5]==='s "lcdon"'))return 'transition';
  return 'unknown';
 }
 function Gate(){this.state='unknown';this.armed=false;this.awakeSince=null;this.waitSince=null;this.lastPower=null;this.needAway=false;this.attempted=false;this.transitionSince=null;this.history=[];this.blockReason='Not armed';}
