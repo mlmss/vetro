@@ -63,6 +63,7 @@ var ServiceMetadata = require('./service-metadata.js');
 var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
+var liveSensorProbe=new (require('./live-sensors.js').Probe)({execute:agentExecute});
 var nativeArtModule=require('./native-art-settings.js');
 var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
     return agentExecute(nativeArtModule.NATIVE_READ,3000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return r.stdout;});
@@ -1753,6 +1754,9 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/live-sensors') return readJsonBody(req,res,function(p){
+            liveSensorProbe.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
         if (url === '/native-art-settings') return readJsonBody(req,res,function(p){
             var hint=req.socket&&req.socket.localAddress;
             Promise.resolve().then(function(){

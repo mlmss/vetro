@@ -47,6 +47,10 @@ function collectFiles() {
         'native/dock/tvlauncher-dotnet.dll', 'native/dock/tvlauncher-dotnet.runtimeconfig.json',
         'native/tuner/vetro-tuner.dll', 'native/tuner/vetro-tuner.runtimeconfig.json'].concat(
         fs.readdirSync(path.join(__dirname,'service')).filter(name => name.endsWith('.js') && !DASHBOARD_BUILD_ONLY.includes(name)).sort().map(name => 'service/' + name));
+    // The optional diagnostic helper is built by its dedicated CI workflow.
+    ['native/SensorProbe.dll','native/SensorProbe.runtimeconfig.json','native/SensorProbe.deps.json'].forEach(name => {
+        if (fs.existsSync(path.join(__dirname,name))) names.push(name);
+    });
     const metadata = Object.assign({}, require('./service/build-info.js'));
     if (port !== DEFAULT_PORT) metadata.port = port;
     let revision = process.env.VETRO_SOURCE_REVISION;

@@ -1,0 +1,42 @@
+name: Native sensor diagnostic preview
+on:
+  push:
+    branches: [feature/v078-live-sensor-diagnostics]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build .NET sensor helper
+        run: |
+          dotnet build app/tools/SensorProbe/SensorProbe.csproj -c Release -o sensor-out
+          cp sensor-out/SensorProbe.dll sensor-out/SensorProbe.runtimeconfig.json sensor-out/SensorProbe.deps.json app/native/
+      - name: Test service and dashboard
+        run: |
+          node app/tests/native-art-settings.test.cjs
+          node app/tests/live-sensors.test.cjs
+          node -e "const h=require('./app/service/dashboard.js')();new Function(h.slice(h.indexOf('<script>')+8,h.lastIndexOf('</script>')))"
+      - name: Package unsigned WGT for Apps2Samsung
+        env:
+          VETRO_PORT: '8199'
+          VETRO_SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          node -e "require('fs').writeFileSync('Vetro-0.7.8-Live-Sensor-Diagnostics-Port8199.wgt',require('./app/build.cjs').zip(require('./rooting/build.cjs').collectIntegration()))"
+          unzip -t Vetro-0.7.8-Live-Sensor-Diagnostics-Port8199.wgt
+          unzip -l Vetro-0.7.8-Live-Sensor-Diagnostics-Port8199.wgt | grep SensorProbe.dll
+          sha256sum Vetro-0.7.8-Live-Sensor-Diagnostics-Port8199.wgt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vetro-0.7.8-Live-Sensor-Diagnostics-Port8199
+          path: Vetro-0.7.8-Live-Sensor-Diagnostics-Port8199.wgt
+          retention-days: 30
