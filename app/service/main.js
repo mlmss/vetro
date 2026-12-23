@@ -63,6 +63,10 @@ var ServiceMetadata = require('./service-metadata.js');
 var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
+var nativeArtModule=require('./native-art-settings.js');
+var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
+    return agentExecute(nativeArtModule.NATIVE_READ,3000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return r.stdout;});
+}});
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
 // earlier build of the mode had disabled it (the mode itself never disables it any more: the boot of the TV waits for it).
@@ -1749,6 +1753,14 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/native-art-settings') return readJsonBody(req,res,function(p){
+            var hint=req.socket&&req.socket.localAddress;
+            Promise.resolve().then(function(){
+                if(p&&p.action==='inspect')return nativeArtSettings.inspect(hint,PORT);
+                if(p&&p.action==='change')return nativeArtSettings.change(hint,PORT,p);
+                throw Error('Invalid Art settings action');
+            }).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
         if (url === '/pairing-mode') return handlePairingMode(req,res);
         if (url === '/sdb-access') return handleSdbAccess(req,res);
         if (url === '/reboot') return handleReboot(req,res);

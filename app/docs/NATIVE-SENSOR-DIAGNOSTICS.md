@@ -46,3 +46,7 @@ Observed native libraries: `libcapi-system-sensor.so.0.2.5`, `libmotion-sensor.s
 - Image restoration, DNS, NTP, CEC and launcher changes remain separate.
 
 Status: investigation and implementation plan only; no executable changes introduced by this document.
+
+## Stage A implementation
+
+The preview under Quick settings > Experimental > Native Art Mode settings uses authenticated `POST /native-art-settings`. Inspect and change run once, require the native Art screen to be awake, and close the channel afterwards. A change requires the expected prior value, explicit confirmation, a supported value, atomic on-TV backup (`/opt/usr/home/owner/share/vetro-native-art-settings-backup.json`), and a fresh readback. The UI shows original and previous values so the same control can restore them. Unverified night mode remains read-only if reported. The five known setter names are candidates; only the timer was tested previously on-device. No sensor listener, photo automation or other custom features are included. Local tests mock all five setters, invalid/unsupported/stale requests, backup ordering, readback mismatch and non-awake refusal. Test the actual TV one setting at a time; a timeout or mismatch is not success. The native Art API commands are also described in https://github.com/TheFab21/ha-samsungtv-smart/blob/master/notes/QN55LS03FAFXZA/ART_MODE_DECOMPILED.md (a different model; not proof for this TV).
