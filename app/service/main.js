@@ -63,6 +63,7 @@ var ServiceMetadata = require('./service-metadata.js');
 var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
+var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var liveSensorProbe=new (require('./live-sensors.js').Probe)({execute:agentExecute});
 var nativeArtModule=require('./native-art-settings.js');
 var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
@@ -1754,6 +1755,10 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/cec-repair') return readJsonBody(req,res,function(p){
+            if(!p||typeof p.enabled!=='boolean'||(p.fast!==undefined&&typeof p.fast!=='boolean'))return serveJson(res,{error:'Expected enabled and optional fast booleans'},400);
+            try{serveJson(res,cecRepair.save(p.enabled,p.fast));}catch(e){serveJson(res,{error:e.message},503);}
+        });
         if (url === '/live-sensors') return readJsonBody(req,res,function(p){
             liveSensorProbe.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
@@ -1822,6 +1827,7 @@ var server = http.createServer(function (req, res) {
     if (url === '/update') return serveJson(res, updater.status());
     if (url === '/screen/controls') return screenControls().read(auth.tvApp(req) && auth.hostOk(req)).then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/screen') return screenSummary().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
+    if (url === '/cec-repair') return serveJson(res,cecRepair.status());
     if (url === '/exec') return handleExecStatus(res);
     if (url === '/debloat') return handleDebloatList(req, res);
     if (url === '/mqtt') return handleMqttConfig(req, res);
@@ -1868,6 +1874,7 @@ function becomeOwner() {
     startBridge();
     platform.start();
     plugins.start();
+    cecRepair.start();
 }
 function startListening() {
     server.listen(PORT, process.env.VETRO_BIND_HOST || '0.0.0.0');
@@ -2030,6 +2037,7 @@ var shuttingDown = false;
     process.on(sig, function () {
         if (shuttingDown) return;
         shuttingDown = true;
+        cecRepair.stop();
         stopInputLifecycle();
         var done = false;
         function leave() { if (!done) { done = true; process.exit(0); } }
