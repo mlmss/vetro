@@ -43,10 +43,13 @@ internal static class Program
         public int Type;
         public string Name;
         public IntPtr Handle;
-        public bool Candidate => Type == 7 || Name.IndexOf("motion",StringComparison.OrdinalIgnoreCase)>=0 ||
+        // These three TV-specific type IDs were enumerated on the target TV.
+        // Their meaning is deliberately unknown until controlled light tests.
+        public bool UnclassifiedTv => Type == 1282 || Type == 1283 || Type == 1284;
+        public bool Candidate => UnclassifiedTv || Type == 7 || Name.IndexOf("motion",StringComparison.OrdinalIgnoreCase)>=0 ||
             Name.IndexOf("radar",StringComparison.OrdinalIgnoreCase)>=0 || Name.IndexOf("light",StringComparison.OrdinalIgnoreCase)>=0 ||
             Name.IndexOf("illumination",StringComparison.OrdinalIgnoreCase)>=0 || Name.IndexOf("presence",StringComparison.OrdinalIgnoreCase)>=0;
-        public object Public() => new {index=Index,type=Type,name=Name,candidate=Candidate};
+        public object Public() => new {index=Index,type=Type,name=Name,candidate=Candidate,unclassifiedTv=UnclassifiedTv};
     }
     static void Check(int code,string operation) { if(code!=0) throw new InvalidOperationException(operation+": "+code.ToString(CultureInfo.InvariantCulture)); }
     static List<Sensor> Inventory()
@@ -114,7 +117,7 @@ internal static class Program
             }
             if(args.Length==3&&args[0]=="sample"&&int.TryParse(args[1],out int type)&&int.TryParse(args[2],out int index)){
                 var match=Inventory().Find(s=>s.Type==type&&s.Index==index&&s.Candidate);
-                if(match==null)throw new InvalidOperationException("Selected sensor missing or not a motion/light candidate; list again");
+                if(match==null)throw new InvalidOperationException("Selected sensor missing or not an eligible diagnostic candidate; list again");
                 Console.WriteLine(JsonSerializer.Serialize(Sample(match)));return 0;
             }
             throw new InvalidOperationException("Expected list or sample TYPE INDEX");

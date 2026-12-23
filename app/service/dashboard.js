@@ -3058,19 +3058,19 @@ var liveSensorBusy=false,liveSensorCandidates=[];
 function sensorUiBusy(on){liveSensorBusy=on;$('liveSensorList').disabled=on;$('liveSensorPick').disabled=on||!liveSensorCandidates.length;$('liveSensorSample').disabled=on||!liveSensorCandidates.length;}
 function liveSensorRun(body){
  if(liveSensorBusy)return;sensorUiBusy(true);
- $('liveSensorStatus').textContent=body.action==='list'?'Reading sensor inventory…':'Measuring for 30 seconds. Move in front of the TV; results appear when the listener is closed.';
+ $('liveSensorStatus').textContent=body.action==='list'?'Reading sensor inventory…':'Measuring for 30 seconds. Follow the selected motion or light test; results appear when the listener is closed.';
  $('liveSensorResult').textContent='';
  api('/live-sensors',body).then(function(d){
   if(body.action==='list'){
    liveSensorCandidates=d.sensors.filter(function(x){return x.candidate;});var sel=$('liveSensorPick');sel.textContent='';
-   liveSensorCandidates.forEach(function(s,i){var o=document.createElement('option');o.value=i;o.textContent=s.name+' (type '+s.type+', index '+s.index+')';sel.appendChild(o)});
-   $('liveSensorStatus').textContent=d.sensors.length+' sensor(s) reported; '+liveSensorCandidates.length+' motion/light candidate(s).';
-   $('liveSensorResult').textContent=d.sensors.map(function(s){return s.index+' · type '+s.type+' · '+s.name+(s.candidate?' · candidate':'')}).join('\\n')||'No sensors reported.';
+   liveSensorCandidates.forEach(function(s,i){var o=document.createElement('option');o.value=i;o.textContent=s.name+' (type '+s.type+', index '+s.index+')'+(s.unclassifiedTv?' · unclassified TV sensor':'');sel.appendChild(o)});
+   $('liveSensorStatus').textContent=d.sensors.length+' sensor(s) reported; '+liveSensorCandidates.length+' eligible diagnostic candidate(s).';
+   $('liveSensorResult').textContent=d.sensors.map(function(s){return s.index+' · type '+s.type+' · '+s.name+(s.unclassifiedTv?' · unclassified TV candidate':s.candidate?' · candidate':'')}).join('\\n')||'No sensors reported.';
   }else{
    var clean=d.cleanup.stop===0&&d.cleanup.unset===0&&d.cleanup.destroy===0;
    $('liveSensorStatus').textContent=(clean?'Listener closed. ':'Cleanup returned an error; do not repeat until checked. ')+d.samples.length+' raw event(s). Values not yet interpreted.';
-   $('liveSensorResult').textContent=d.samples.map(function(x){return (x.elapsedMs/1000).toFixed(2)+' s · ['+x.values.join(', ')+'] · accuracy '+x.accuracy}).join('\\n')||'No events received. This does not prove no motion.';
-   $('liveSensorResult').textContent+='\\nCleanup: '+JSON.stringify(d.cleanup)+' · invalid: '+d.invalid+' · dropped: '+d.dropped;
+   $('liveSensorResult').textContent=d.samples.map(function(x){return (x.elapsedMs/1000).toFixed(2)+' s · ['+x.values.join(', ')+'] · accuracy '+x.accuracy}).join('\\n')||'No events received. This does not establish sensor meaning.';
+   $('liveSensorResult').textContent='Sensor: '+d.sensor.name+' · type '+d.sensor.type+' · index '+d.sensor.index+'\\n'+$('liveSensorResult').textContent;\n   $('liveSensorResult').textContent+='\\nCleanup: '+JSON.stringify(d.cleanup)+' · invalid: '+d.invalid+' · dropped: '+d.dropped;
    if(!clean){liveSensorCandidates=[]; }
   }
  },function(e){$('liveSensorStatus').textContent=e.message;}).finally(function(){sensorUiBusy(false)});
