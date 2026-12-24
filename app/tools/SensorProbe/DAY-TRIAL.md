@@ -13,3 +13,7 @@ When enabled, a confirmed native sleep or other foreground state is retained acr
 ## Root transport recovery trial
 
 A transient root disconnect pauses all native reads and wake commands while the existing authenticated passive remote and sensor streams remain healthy. A power press still stops the day trial; a lost observer or stale sensor stream stops it instead of reconnecting blindly. On return, recheck remote inventory and native state, restart motion dwell, and retain arming only from previously confirmed native Art sleep. An uncertain dispatched wake is not retried. Other foreground apps remain excluded; duration and key caps remain for validation. A device test across actual transport loss is required before considering a permanent mode.
+
+## Sensor stream recovery trial
+
+A sensor transport closure or stale stream pauses wake eligibility while the original passive remote observers continue. Native display reads continue independently, including confirmation of a previously sent key. A new sensor session is authenticated, uses a new generation, and requires fresh inventory and native state before waking. Nonrecoverable malformed/authentication errors, remote loss, a physical power press, uncertain key dispatch, and a bounded unsuccessful retry sequence stop the trial. A previous key is never repeated merely because the sensor stream closed. Duration and key caps remain. Actual recovery needs a device test.

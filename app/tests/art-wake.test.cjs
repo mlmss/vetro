@@ -87,4 +87,25 @@ async function finishReconnectTests(){
  rec.enabled=true;passive=true;rec.remotes=[{status:()=>({policy:{connected:true}}),stop:()=>{}}];rec.socket={destroyed:false,destroy:()=>{}};rec.sample={motion:1,light:6,at:clock};rec.gate=arm();rec.gate.sample('asleep',6000,true);rec.gate.sample('asleep',11000,true);rec.pauseRoot();assert(!rec.enabled);
  console.log('Art wake gate, native trace, root transport recovery and day trial tests passed');
 }
-finishReconnectTests().catch(e=>{console.error(e);process.exitCode=1;});
+async function finishSensorTests(){
+ let native=asleep,clock2=10000,cmds=[],inv=0,launches=0,root2=true,remote2=true;
+ const s=new Recovery({execute:async(cmd)=>{cmds.push(cmd);return native;},inventory:async()=>{inv++;return [{node:'/dev/input/event1',selectable:true}];},available:()=>root2,rootConnected:()=>root2,permitted:()=>true,ready:()=>true,now:()=>clock2});
+ const socket=()=>({destroyed:false,destroy(){this.destroyed=true;}});
+ s.enabled=true;s.daily=true;s.until=999999;s.gate=arm();s.gate.sample('asleep',6000,true);
+ s.nodes='/dev/input/event1';s.remotes=[{status:()=>({policy:{connected:remote2}}),stop:()=>{}}];s.socket=socket();s.sample={motion:1,light:6,at:clock2};s.schedule=()=>{};
+ s.listen=async()=>{launches++;s.sensorEpoch++;s.socket=socket();s.sample={motion:1,light:6,at:clock2};};
+ const tick=async()=>{s.tick();while(s.reading)await new Promise(r=>setImmediate(r));};
+ s.sensorLost('Sensor stream closed');assert(s.enabled);assert(s.status().waitingForSensor);assert.equal(s.remotes.length,1);assert(!s.eligible());assert.equal(s.gate.waitSince,null);
+ await tick();assert.equal(launches,0);assert.equal(cmds.length,1);assert.equal(s.sent,0);
+ clock2+=3000;await tick();assert.equal(launches,1);assert.equal(s.sensorReconnects,1);assert(s.status().waitingForSensor);assert.equal(s.sent,0);
+ clock2+=750;s.sample.at=clock2;await tick();assert(!s.status().waitingForSensor);assert.equal(s.sent,0);assert(inv>=1);
+ // A known sent key can be confirmed using native state alone during sensor recovery.
+ s.gate.attempted=true;s.finishWakeAttempt({exit_code:0});s.sensorLost('Sensor stream closed');native=awake;
+ clock2+=750;await tick();assert.equal(s.awaitingWake,null);assert.equal(s.sent,1);assert(s.enabled);assert(!s.gate.armed);
+ assert.equal(cmds.filter(c=>c===GUARD).length,0);
+ s.power({code:116,action:'down'});assert(!s.enabled);
+ // Authentication errors are not recoverable, and a disconnected remote cannot be bypassed.
+ s.enabled=true;s.remotes=[{status:()=>({policy:{connected:false}}),stop:()=>{}}];s.sensorLost('Sensor stream closed');assert(!s.enabled);
+ console.log('Sensor transport repair, native wake confirmation and physical power stop passed');
+}
+finishReconnectTests().then(finishSensorTests).catch(e=>{console.error(e);process.exitCode=1;});
