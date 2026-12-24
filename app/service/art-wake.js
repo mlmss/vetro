@@ -38,6 +38,10 @@ function decode(r){
  if(t[0]!=='[memory] '+F+' = String: org.tizen.art-app')return 'other';
  if(t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "lowpower"|i 4|i 0|s "suspend"')return 'asleep';
  if(t[1]==='[memory] '+P+' = Int32: 1'&&t.slice(2).join('|')==='s "fullpower"|i 4|i 1|s "lcdon"')return 'awake';
+ // On-device trace: native Art sleep passes through this exact, successful
+ // standby snapshot for ~17 s. It is not a wakeable state.
+ if(t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "fullpower"|i 4|i 0|s "standby"'&&
+    String(r.stderr||'').trim()==='VETRO_READ foreground exit=0\nVETRO_READ pm exit=0\nVETRO_READ ambient-mode exit=0\nVETRO_READ ambient-type exit=0\nVETRO_READ screen-state exit=0\nVETRO_READ display-state exit=0')return 'standby';
  // DeviceD and VCONF are separate reads; their values need not change atomically.
  // Only tolerate mixed known Art values, never incomplete reads or another app.
  if((t[1]==='[memory] '+P+' = Int32: 1'||t[1]==='[memory] '+P+' = Int32: 4')&&
@@ -45,21 +49,24 @@ function decode(r){
     (t[4]==='i 0'||t[4]==='i 1')&&(t[5]==='s "suspend"'||t[5]==='s "lcdon"'))return 'transition';
  return 'unknown';
 }
-function Gate(){this.state='unknown';this.armed=false;this.awakeSince=null;this.waitSince=null;this.lastPower=null;this.needAway=false;this.attempted=false;this.transitionSince=null;this.history=[];this.blockReason='Not armed';}
+function Gate(){this.state='unknown';this.armed=false;this.awakeSince=null;this.waitSince=null;this.lastPower=null;this.needAway=false;this.attempted=false;this.transitionSince=null;this.transitionLimit=15000;this.history=[];this.blockReason='Not armed';}
 Gate.prototype.power=function(now){this.lastPower=now;this.blockReason='Physical power key';this.armed=false;this.awakeSince=null;this.waitSince=null;if(this.state!=='asleep')this.needAway=true;};
 Gate.prototype.sample=function(state,now,eligible){
  var old=this.state;this.state=state;
  if(old!==state){this.history.push(state);if(this.history.length>8)this.history.shift();}
  if(state!=='awake')this.awakeSince=null;
- if(state==='transition'){
-  if(this.transitionSince===null)this.transitionSince=now;
+ // An exact standby reading extends the existing transition budget only
+ // before its original deadline. Never reset the clock between mixed states.
+ if(state==='transition'||state==='standby'){
+  if(this.transitionSince===null){this.transitionSince=now;this.transitionLimit=15000;}
+  if(now-this.transitionSince>this.transitionLimit){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded '+(this.transitionLimit/1000)+' s';}
+  else if(state==='standby')this.transitionLimit=30000;
   this.waitSince=null;
-  if(now-this.transitionSince>15000){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded 15 s';}
   return false;
  }
  // Enforce the deadline even if the next sample arrives after a long gap.
- if(this.transitionSince!==null&&now-this.transitionSince>15000){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded 15 s';}
- this.transitionSince=null;
+ if(this.transitionSince!==null&&now-this.transitionSince>this.transitionLimit){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded '+(this.transitionLimit/1000)+' s';}
+ this.transitionSince=null;this.transitionLimit=15000;
  if(state==='unknown'){this.armed=false;this.waitSince=null;this.needAway=true;this.blockReason='Unrecognized native state';return false;}
  if(state==='other'){this.armed=false;this.waitSince=null;this.needAway=false;this.blockReason='Left Art Mode';return false;}
  if(state==='awake'){
@@ -169,7 +176,7 @@ Recovery.prototype.tick=function(){
   if(!live())throw Error('Monitoring unavailable');
   var state=decode(r);self.recordState(r,state);
   var eligible=self.eligible(),wake=self.gate.sample(state,self.now(),eligible);
-  self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode'));
+  self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='standby'?'Native Art standby transition; waiting':(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode')));
   if(!self.gate.armed&&self.gate.history.length)self.note+=' · path: '+self.gate.history.join(' > ');
   if(!self.gate.armed&&self.lastUnknown)self.note+=' · Native diagnostic captured; read /art-wake';
   if(!wake)return;

@@ -7,6 +7,14 @@ assert.equal(decode({...asleep,stdout:asleep.stdout.replace('org.tizen.art-app',
 assert.equal(decode({...asleep,stdout:asleep.stdout.replace('i 4','i 3')}),'unknown');
 assert.equal(decode({...asleep,stdout:asleep.stdout.replace('lowpower','fullpower')}),'transition');
 assert.equal(decode({...awake,stdout:awake.stdout.replace('i 1\ns "lcdon"','i 0\ns "suspend"')}),'transition');
+const allReadOk='VETRO_READ foreground exit=0\nVETRO_READ pm exit=0\nVETRO_READ ambient-mode exit=0\nVETRO_READ ambient-type exit=0\nVETRO_READ screen-state exit=0\nVETRO_READ display-state exit=0';
+const standby={exit_code:0,stdout:asleep.stdout.replace('lowpower','fullpower').replace('suspend','standby'),stderr:allReadOk};
+assert.equal(decode(standby),'standby');
+assert.equal(decode({...standby,stderr:allReadOk.replace('screen-state exit=0','screen-state exit=1')}),'unknown');
+assert.equal(decode({...standby,stderr:''}),'unknown');
+assert.equal(decode({...standby,stdout:standby.stdout.replace('i 0','i 1')}),'unknown');
+assert.equal(decode({...standby,stdout:standby.stdout.replace('fullpower','lowpower')}),'unknown');
+assert.equal(decode({...standby,stdout:standby.stdout.replace('Int32: 4','Int32: 1')}),'unknown');
 function arm(){const g=new Gate();g.sample('awake',0,false);g.sample('awake',5000,false);assert(g.armed);return g;}
 let g=new Gate();assert.equal(g.sample('asleep',0,true),false);assert.equal(g.sample('asleep',30000,true),false);
 g=arm();assert.equal(g.sample('asleep',6000,true),false);assert.equal(g.sample('asleep',10999,true),false);assert.equal(g.sample('asleep',11000,true),true);assert.equal(g.sample('asleep',20000,true),false);
@@ -21,7 +29,15 @@ g=arm();g.sample('transition',6000,true);g.sample('other',7000,true);g.sample('a
 g=arm();g.sample('transition',6000,true);g.sample('unknown',7000,true);g.sample('asleep',8000,true);assert.equal(g.sample('asleep',15000,true),false);
 g=arm();g.sample('unknown',6000,true);assert.equal(g.sample('asleep',12000,true),false);
 g=arm();g.sample('asleep',6000,true);assert.equal(g.sample('awake',11000,true),false);
-assert.equal((GUARD.match(/input_keyevent/g)||[]).length,1);assert.match(GUARD,/GetAmbientMode/);assert.match(GUARD,/GetScreenState/);assert.doesNotMatch(GUARD,/ChangeAmbientMode|ChangeState|reboot/i);
+// Replay the measured ~17-second standby interval. No wake before complete sleep + 5 s.
+g=arm();for(let n=6000;n<=22000;n+=1000){assert.equal(g.sample('standby',n,true),false);assert(g.armed);}
+assert.equal(g.sample('asleep',23133,true),false);assert.equal(g.sample('asleep',28132,true),false);assert.equal(g.sample('asleep',28133,true),true);
+g=arm();g.sample('standby',6000,true);g.power(10000);g.sample('standby',22000,true);g.sample('asleep',23133,true);assert.equal(g.sample('asleep',30000,true),false);
+g=arm();g.power(5500);g.sample('standby',6000,true);g.sample('asleep',23133,true);assert.equal(g.sample('asleep',30000,true),false);
+g=arm();g.sample('standby',6000,true);g.sample('transition',20000,true);g.sample('standby',35000,true);g.sample('asleep',36001,true);assert.equal(g.sample('asleep',43000,true),false);
+g=arm();g.sample('transition',6000,true);g.sample('standby',21001,true);g.sample('asleep',23000,true);assert.equal(g.sample('asleep',30000,true),false);
+g=arm();g.sample('standby',6000,true);g.sample('unknown',10000,true);g.sample('asleep',22000,true);assert.equal(g.sample('asleep',28000,true),false);
+assert.equal((GUARD.match(/input_keyevent/g)||[]).length,1);assert.doesNotMatch(GUARD,/standby/);assert.match(GUARD,/GetAmbientMode/);assert.match(GUARD,/GetScreenState/);assert.doesNotMatch(GUARD,/ChangeAmbientMode|ChangeState|reboot/i);
 let now=0;let availability=true;
 const r=new Recovery({execute:()=>assert.fail('disabled must not execute'),inventory:()=>assert.fail(),available:()=>availability,ready:()=>true,now:()=>now});
 assert.equal(r.status().enabled,false);r.tick();assert.equal(r.status().sent,0);
