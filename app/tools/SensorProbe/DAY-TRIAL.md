@@ -21,3 +21,7 @@ A sensor transport closure or stale stream pauses wake eligibility while the ori
 ## Wake confirmation across root reconnect
 
 A successful command acknowledgment creates a pending wake confirmation. A subsequent root disconnect preserves that pending confirmation and allows one extension, from 30 to at most 90 seconds from acknowledgment. Existing remote observers must remain connected; no further power command is issued. A fresh native awake reading after inventory validation closes the previous wake cycle and resets the gate. An unacknowledged/uncertain dispatch still ends the trial, as do remote loss, a physical power press, or expiry. Actual device behavior needs testing.
+
+## Physical remote reconnect trial
+
+Loss of a passive remote observer after trial startup invalidates all prior sleep arming and pauses wake decisions. All old observers and the sensor stream are closed. Native reads continue when root is available, but a sleeping/unknown/other state cannot authorize a key or observer rearming. A fresh exact awake Art read permits new passive observers, followed by another exact awake read and the normal stable awake interval. Physical power events from the current observer generation still end the trial. A past key is not repeated; expired pending confirmation clears without authorizing a key. The 12-h/key caps and bounded restart attempts remain. Device testing is required.

@@ -127,4 +127,21 @@ async function finishWakeRootTests(){
  z.enabled=true;attach();z.gate.attempted=true;z.finishWakeAttempt({exit_code:0});z.pauseRoot();clock3=z.awaitingWake+1;z.sample.at=clock3;z.tick();assert(!z.enabled);
  console.log('Acknowledged wake survives root transport loss without repeating a key');
 }
-finishReconnectTests().then(finishSensorTests).then(finishWakeRootTests).catch(e=>{console.error(e);process.exitCode=1;});
+async function finishRemoteTests(){
+ let root4=true,clock4=10000,state4=asleep,cmds=[],inv=0,starts=0,sleepOnAttach=false;
+ const rr=new Recovery({execute:async cmd=>{cmds.push(cmd);return state4;},inventory:async()=>{inv++;return [{node:'/dev/input/event1',selectable:true}];},available:()=>root4,rootConnected:()=>root4,permitted:()=>true,ready:()=>true,now:()=>clock4,makeBridge:(cb,hooks)=>{let online=false;return {status:()=>({policy:{connected:online}}),start:async()=>{starts++;online=true;if(sleepOnAttach)state4=asleep;},stop:()=>{online=false;},power:cb,lose:()=>hooks.onStop({reason:'closed'})};}});
+ rr.enabled=true;rr.started=true;rr.daily=true;rr.until=999999;rr.schedule=()=>{};rr.gate=arm();rr.gate.sample('asleep',6000,true);rr.gate.sample('asleep',11000,true);rr.finishWakeAttempt({exit_code:0});
+ await rr.connectRemotes(rr.gen,await rr.inventory());const old=rr.remotes[0];old.lose();
+ assert(rr.enabled);assert(rr.status().waitingForRemote);assert(!rr.gate.armed);assert.equal(rr.remotes.length,0);assert.equal(rr.sent,1);
+ root4=false;clock4+=3000;await rr.tick();assert.equal(cmds.length,0);assert.equal(starts,1);
+ root4=true;await rr.tick();assert(rr.status().waitingForRemote);assert.equal(starts,1);assert.equal(cmds.filter(c=>c===GUARD).length,0);
+ // Even after the acknowledgment deadline, sleeping state never restarts observers or sends power.
+ clock4=100000;await rr.tick();assert(rr.enabled);assert(rr.status().waitingForRemote);assert.equal(rr.awaitingWake,null);assert.equal(starts,1);
+ state4=awake;sleepOnAttach=true;clock4+=3000;await rr.tick();assert(rr.status().waitingForRemote);assert.equal(rr.remotes.length,0);assert.equal(starts,2);assert(!rr.gate.armed);
+ state4=awake;sleepOnAttach=false;clock4+=3000;await rr.tick();assert(!rr.status().waitingForRemote);assert.equal(rr.remoteReconnects,1);assert.equal(starts,3);assert(!rr.gate.armed);assert.equal(rr.sent,1);
+ old.lose();assert(!rr.status().waitingForRemote);assert.equal(rr.remotes.length,1);
+ rr.remotes[0].power({code:116,action:'down'});assert(!rr.enabled);
+ assert.equal(cmds.filter(c=>c===GUARD).length,0);
+ console.log('Remote gap blocks all wake; restores observers only after awake Art verification');
+}
+finishReconnectTests().then(finishSensorTests).then(finishWakeRootTests).then(finishRemoteTests).catch(e=>{console.error(e);process.exitCode=1;});

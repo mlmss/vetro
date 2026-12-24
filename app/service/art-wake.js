@@ -93,9 +93,9 @@ Gate.prototype.sample=function(state,now,eligible){
 function quote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Recovery(opts){
- this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.rootConnected=opts.rootConnected||opts.available;this.permitted=opts.permitted||function(){return true;};this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note='Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorEpoch=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;
+ this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.rootConnected=opts.rootConnected||opts.available;this.permitted=opts.permitted||function(){return true;};this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note='Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorEpoch=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteEpoch=0;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;
 }
-Recovery.prototype.status=function(){return {enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null,sensorReconnects:this.sensorReconnects,waitingForSensor:this.sensorGap!==null,sensorRetries:this.sensorRetries,sensorReason:this.sensorReason,awaitingWake:this.awaitingWake!==null,wakeRootExtended:this.wakeRootExtended,wakeConfirmations:this.wakeConfirmations};};
+Recovery.prototype.status=function(){return {enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null,sensorReconnects:this.sensorReconnects,waitingForSensor:this.sensorGap!==null,sensorRetries:this.sensorRetries,sensorReason:this.sensorReason,awaitingWake:this.awaitingWake!==null,wakeRootExtended:this.wakeRootExtended,wakeConfirmations:this.wakeConfirmations,waitingForRemote:this.remoteGap!==null,remoteReconnects:this.remoteReconnects,remoteRetries:this.remoteRetries};};
 // Local, bounded, in-memory trace. Deduplicate steady states; keep the most
 // recent unrecognized snapshot independently even if the remaining ring fills.
 function boundedOutput(v){var q=String(v||'').trim();return q.length>2048?q.slice(0,2048)+' [truncated]':q;}
@@ -112,9 +112,77 @@ Recovery.prototype.recordState=function(r,state){
  if(this.trace.length>12)this.trace.shift();
  if(state==='unknown')this.lastUnknown=sample;
 };
-Recovery.prototype.stop=function(note){this.gen++;this.enabled=false;clearTimeout(this.timer);this.timer=null;this.closeSensor();this.sensorGap=null;this.remotes.forEach(function(r){r.stop();});this.remotes=[];this.latestNative=null;this.awaitingWake=null;this.rootGap=null;this.gate=new Gate();this.note=note||'Disabled';};
+Recovery.prototype.stop=function(note){this.gen++;this.enabled=false;clearTimeout(this.timer);this.timer=null;this.closeSensor();this.sensorGap=null;this.closeRemotes();this.remoteGap=null;this.started=false;this.latestNative=null;this.awaitingWake=null;this.rootGap=null;this.gate=new Gate();this.note=note||'Disabled';};
 Recovery.prototype.power=function(event){if(this.enabled&&event.code===116&&(event.action==='down'||event.action==='repeat')){this.gate.power(this.now());if(this.daily){this.stop('Physical power key: day trial stopped; start again while awake');return;}this.note='Physical power key: recovery blocked until awake again';}};
 Recovery.prototype.remoteHealthy=function(){return this.remotes.length>0&&this.remotes.every(function(r){return r.status().policy.connected;});};
+Recovery.prototype.closeRemotes=function(){
+ ++this.remoteEpoch;
+ var old=this.remotes;this.remotes=[];
+ old.forEach(function(r){r.stop();});
+};
+Recovery.prototype.connectRemotes=function(gen,list){
+ var self=this,devices=list.filter(function(d){return d.selectable;});
+ if(!devices.length||devices.length>8)return Promise.reject(Error('Unexpected physical remote inventory'));
+ this.closeRemotes();
+ var epoch=this.remoteEpoch;
+ function current(){return self.enabled&&self.gen===gen&&self.remoteEpoch===epoch;}
+ self.nodes=devices.map(function(d){return d.node;}).sort().join('|');
+ self.remotes=devices.map(function(){return self.makeBridge(function(e){if(current())self.power(e);},{onStop:function(lost){if(lost&&current())self.remoteLost();}});});
+ return Promise.all(devices.map(function(d,i){return self.remotes[i].start(d.node,'observe',[],list);})).then(function(){
+  if(!current()||!self.available()||!self.remoteHealthy())throw Error('Not all physical remote observers connected');
+ });
+};
+// A remote gap removes all previous authority to wake from sleep. Reconnect
+// only after seeing native awake Art, then confirm again with all observers.
+Recovery.prototype.remoteLost=function(){
+ if(!this.enabled)return;
+ if(!this.daily||!this.started||!this.permitted())return this.stop('Physical remote observer lost; recovery stopped');
+ if(this.remoteGap===null){this.remoteGap=this.now();this.remoteRetries=0;}
+ this.closeRemotes();this.closeSensor();this.sensorGap=this.now();this.sensorRetries=0;this.sensorRetryAt=this.now()+3000;
+ this.gate=new Gate();this.latestNative=null;this.nextInventory=0;this.remoteRetryAt=this.now()+3000;
+ this.note='Physical remote observer lost; blocked until native Art awake';
+};
+Recovery.prototype.remoteTick=function(){
+ var self=this;
+ if(!this.enabled||this.reading||this.remoteGap===null)return;
+ if(!this.rootConnected()){
+  if(this.rootGap===null)this.rootGap=this.now();
+  this.note='Remote monitoring paused; waiting for root and native Art awake';this.schedule();return;
+ }
+ if(!this.available()||!this.ready()||this.now()<this.remoteRetryAt){this.schedule();return;}
+ var gen=this.gen;function current(){return self.enabled&&self.gen===gen&&self.remoteGap!==null&&self.available();}
+ this.reading=true;
+ return self.execute(READ,12000,current).then(function(r){
+  if(!current())return;
+  var state=decode(r);self.recordState(r,state);
+  if(self.rootGap!==null){self.rootGap=null;self.reconnects++;}
+  // Expiry removes the pending acknowledgment without authorizing any key.
+  if(self.awaitingWake!==null&&self.now()>self.awaitingWake)self.awaitingWake=null;
+  self.note='Remote monitoring paused; waiting for native Art awake';
+  if(state!=='awake')return;
+  if(self.remoteRetries>=6)return self.stop('Remote recovery retry limit reached');
+  self.remoteRetries++;
+  return self.inventory().then(function(list){
+   if(!current())throw Error('Remote recovery cancelled');
+   return self.connectRemotes(gen,list);
+  }).then(function(){
+   if(!current()||!self.remoteHealthy())throw Error('Remote observation unavailable');
+   var epoch=self.remoteEpoch;
+   function observed(){return current()&&self.remoteHealthy()&&self.remoteEpoch===epoch;}
+   return self.execute(READ,12000,observed).then(function(fresh){
+    if(!observed())throw Error('Remote observation interrupted');
+    var next=decode(fresh);self.recordState(fresh,next);
+    if(next!=='awake'){self.remoteLost();return;}
+    if(self.awaitingWake!==null){if(self.now()<=self.awaitingWake)self.wakeConfirmations++;self.awaitingWake=null;}
+    self.remoteGap=null;self.remoteRetries=0;self.remoteReconnects++;
+    self.gate=new Gate();self.gate.sample('awake',self.now(),false);
+    self.nextInventory=0;self.sensorRetryAt=self.now();self.note='Remote observers restored; waiting to re-arm while awake';
+   });
+  });
+ }).catch(function(e){
+  if(self.enabled&&self.gen===gen&&self.remoteGap!==null)self.remoteLost();
+ }).finally(function(){self.reading=false;if(self.enabled){if(self.remoteGap!==null)self.remoteRetryAt=self.now()+3000;self.schedule();}});
+};
 Recovery.prototype.sensorHealthy=function(){return this.socket&&!this.socket.destroyed&&this.sample&&this.now()-this.sample.at<=1500;};
 Recovery.prototype.streamsHealthy=function(){return this.remoteHealthy()&&this.sensorHealthy();};
 Recovery.prototype.closeSensor=function(){
@@ -128,6 +196,7 @@ Recovery.prototype.closeSensor=function(){
 };
 Recovery.prototype.sensorLost=function(reason){
  if(!this.enabled)return;
+ if(this.remoteGap!==null)return;
  if(!this.daily||!this.permitted()||!this.remoteHealthy())return this.stop(reason);
  this.closeSensor();
  if(this.sensorGap===null){this.sensorGap=this.now();this.sensorRetries=0;}
@@ -171,14 +240,14 @@ Recovery.prototype.pauseRoot=function(){
  this.latestNative=null;this.gate.waitSince=null;this.gate.awakeSince=null;this.nextInventory=0;
  this.note=pending?'Root disconnected after acknowledged wake; waiting for confirmation; no repeat key':'Root disconnected; passive monitoring continues; wake paused';
 };
-Recovery.prototype.eligible=function(){return this.healthy()&&this.sensorGap===null&&this.rootGap===null&&this.sample.motion===1&&this.sample.light>=this.threshold;};
+Recovery.prototype.eligible=function(){return this.healthy()&&this.remoteGap===null&&this.sensorGap===null&&this.rootGap===null&&this.sample.motion===1&&this.sample.light>=this.threshold;};
 Recovery.prototype.start=function(threshold,dry,daily){
  var self=this;
  if(!Number.isInteger(threshold)||threshold<1||threshold>100||typeof dry!=='boolean')return Promise.reject(Error('Expected raw light threshold 1–100 and dry-run boolean'));
  if(daily!==undefined&&typeof daily!=='boolean'||daily===true&&dry)return Promise.reject(Error('Invalid day trial mode'));
  if(this.enabled)return Promise.reject(Error('Stop the previous wake trial first'));
  if(!this.available())return Promise.reject(Error('Root or passive remote monitoring unavailable; stop the Remapper listener/interception first'));
- this.enabled=true;this.threshold=threshold;this.dry=dry;this.daily=daily===true;this.awaitingWake=null;this.latestNative=null;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.note='Starting passive listeners';this.until=this.now()+(this.daily?12:2)*60*60*1000;var gen=++this.gen;
+ this.enabled=true;this.threshold=threshold;this.dry=dry;this.daily=daily===true;this.awaitingWake=null;this.latestNative=null;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;this.note='Starting passive listeners';this.until=this.now()+(this.daily?12:2)*60*60*1000;var gen=++this.gen;
  function current(){return self.enabled&&self.gen===gen;}
  return this.execute(READ,12000,current).then(function(r){
   if(!current())throw Error('Wake trial stopped');
@@ -187,14 +256,11 @@ Recovery.prototype.start=function(threshold,dry,daily){
   return self.inventory();
  }).then(function(list){
   if(!current()||!self.available())throw Error('Remote monitoring unavailable');
-  var devices=list.filter(function(d){return d.selectable;});if(!devices.length||devices.length>8)throw Error('Unexpected physical remote inventory');
-  self.nodes=devices.map(function(d){return d.node;}).sort().join('|');
-  self.remotes=devices.map(function(){return self.makeBridge(function(e){if(current())self.power(e);},{onStop:function(lost){if(lost&&current())self.stop('Physical remote observer lost; recovery stopped');}});});
-  return Promise.all(devices.map(function(d,i){return self.remotes[i].start(d.node,'observe',[],list);}));
+  return self.connectRemotes(gen,list);
  }).then(function(){
   if(!current()||!self.available()||!self.remotes.every(function(r){return r.status().policy.connected;}))throw Error('Not all physical remote observers connected');
   return self.listen(gen);
- }).then(function(){if(!current())throw Error('Wake trial stopped');self.nextInventory=self.now()+15000;self.note='Waiting for sensors and confirmed awake Art';self.schedule();return self.status();}).catch(function(e){if(current())self.stop(e.message);throw e;});
+ }).then(function(){if(!current())throw Error('Wake trial stopped');self.started=true;self.nextInventory=self.now()+15000;self.note='Waiting for sensors and confirmed awake Art';self.schedule();return self.status();}).catch(function(e){if(current())self.stop(e.message);throw e;});
 };
 Recovery.prototype.listen=function(gen){
  var self=this,epoch=++this.sensorEpoch,token=crypto.randomBytes(24).toString('hex'),helper=path.join(__dirname,'..','native','SensorProbe.dll');
@@ -247,7 +313,9 @@ Recovery.prototype.checkAwaiting=function(state){
 Recovery.prototype.tick=function(){
  var self=this;if(!this.enabled||this.reading)return;
  if(this.now()>=this.until)return this.stop(this.daily?'Twelve-hour day trial ended':'Two-hour trial ended');
- if(!this.permitted()||!this.remoteHealthy())return this.stop('Remote monitoring unavailable; recovery stopped');
+ if(!this.permitted())return this.stop('Remote monitoring unavailable; recovery stopped');
+ if(this.remoteGap!==null)return this.remoteTick();
+ if(!this.remoteHealthy()){this.remoteLost();if(this.enabled)this.schedule();return;}
  if(!this.sensorHealthy()&&!this.sensorConnecting&&(this.sensorGap===null||this.socket||this.server))this.sensorLost('Sensor data unavailable');
  if(!this.enabled)return;
  if(this.awaitingWake!==null&&this.now()>this.awaitingWake)return this.stop('Art wake not confirmed before deadline; day trial stopped');
@@ -255,7 +323,7 @@ Recovery.prototype.tick=function(){
  if(!this.available())return this.stop('Root or passive monitoring unavailable; recovery stopped');
  if(!this.ready()){this.gate.waitSince=null;this.schedule();return;}
  if(this.sensorGap!==null)this.retrySensor();
- var gen=this.gen;function live(){return self.enabled&&self.gen===gen&&self.available()&&self.remoteHealthy();}
+ var gen=this.gen;function live(){return self.enabled&&self.gen===gen&&self.remoteGap===null&&self.available()&&self.remoteHealthy();}
  this.reading=true;var epoch=this.sensorEpoch,verify=this.rootGap!==null||this.now()>=this.nextInventory,dispatching=false;
  return Promise.resolve().then(function(){
   if(!verify)return;
@@ -281,7 +349,8 @@ Recovery.prototype.tick=function(){
   });
  }).catch(function(e){
   if(self.enabled&&self.gen===gen){
-   if(!dispatching&&(!self.rootConnected()||String(e.message).toLowerCase()==='root agent disconnected'))self.pauseRoot();
+   if(!dispatching&&self.remoteGap!==null){/* Keep wake blocked; remoteTick will require fresh awake Art. */}
+   else if(!dispatching&&(!self.rootConnected()||String(e.message).toLowerCase()==='root agent disconnected'))self.pauseRoot();
    else self.stop(e.message);
   }
  }).finally(function(){self.reading=false;if(self.enabled&&self.gen===gen)self.schedule();});
