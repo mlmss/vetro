@@ -5,3 +5,7 @@ The opt-in day session has a 12-hour and 24-key ceiling. The two-hour dry run an
 Personal photo restoration is a separate opt-in feature. It uses local personal-gallery selections and a new local configuration, optionally seeding the selection from the previous configuration without altering it. The idle watcher shares fresh native state when available; live Art API operations require a fresh confirmed awake state. Native settings and photo API sessions are mutually excluded. Existing settings controls remain unchanged; photo restoration does not send power commands.
 
 These limits and the integration are experimental; on-device validation is required. Rollback: preceding Standby Fix WGT, using the same widget and signing certificate. Backup: backup/before-v078-art-day-trial.
+
+### Personal Art reconciliation
+
+When enabled, a confirmed native sleep or other foreground state is retained across temporary loss of the state connection. A freshly confirmed awake Art screen then schedules one artwork check after six seconds. Initial enable or unknown-to-awake recovery also permits a bounded reconciliation, throttled to 30 seconds if there is no confirmed sleep/other transition. If the first artwork read is personal, read again four seconds later before deciding no action is needed. No API connection or selection in sleep/unknown; one selection at most per reconciliation and only if the current artwork is a Samsung default. Existing native wake/power behavior is unchanged. Backup: `backup/before-v078-art-photo-reconcile`.

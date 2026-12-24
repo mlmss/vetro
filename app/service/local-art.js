@@ -147,7 +147,7 @@ function Controller(opts){
     opts=opts||{};var self=this;this.file=opts.file||'/opt/usr/home/owner/share/vetro-local-art.json';this.make=opts.make||function(e,c){return new Channel(e,c,{hint:self.hint,port:self.port});};
     this.readNative=opts.readNative||function(){return Promise.reject(Error('Native power status unavailable'));};this.readMonitor=opts.readMonitor||this.readNative;this.canOperate=opts.canOperate||function(){return true;};
     this.ready=opts.ready||function(){return true;};this.rootConnected=opts.rootConnected||function(){return true;};this.now=opts.now||monotonic;this.delay=opts.delay||function(ms){return new Promise(function(ok){setTimeout(ok,ms);});};
-    this.saved={enabled:false,photo:''};this.note='Disabled';this.connected=false;this.active=false;this.busy=false;this.last=null;this.native='unknown';this.stable=null;this.events=[];this.gen=0;this.transition=null;this.operation=null;
+    this.saved={enabled:false,photo:''};this.note='Disabled';this.connected=false;this.active=false;this.busy=false;this.last=null;this.native='unknown';this.stable=null;this.events=[];this.gen=0;this.transition=null;this.operation=null;this.pendingEntry=null;this.lastReconcileAt=null;
     try{this.saved=config(JSON.parse(fs.readFileSync(this.file,'utf8')));}catch(e){
         if(e.code!=='ENOENT')this.note='Saved configuration unreadable; disabled';
         else if(opts.legacyFile){try{var old=config(JSON.parse(fs.readFileSync(opts.legacyFile,'utf8')));this.saved={enabled:false,photo:old.photo};this.note='Previous photo retained; enable restoration explicitly';}catch(x){}}
@@ -158,7 +158,7 @@ Controller.prototype.setAddress=function(hint,port){this.hint=hint;this.port=por
 Controller.prototype.log=function(event){this.events.push({time:new Date().toISOString(),event:event});if(this.events.length>24)this.events.shift();};
 Controller.prototype.status=function(){return {enabled:this.saved.enabled,photo:this.saved.photo,connected:this.connected,note:this.note,last:this.last,native:this.native,events:this.events.slice()};};
 Controller.prototype.start=function(){this.active=true;this.schedule(0);};
-Controller.prototype.stop=function(){this.active=false;this.gen++;clearTimeout(this.timer);this.timer=null;this.transition=null;this.native='unknown';this.stable=null;this.cancel();};
+Controller.prototype.stop=function(){this.active=false;this.gen++;clearTimeout(this.timer);this.timer=null;this.transition=null;this.native='unknown';this.stable=null;this.pendingEntry=null;this.lastReconcileAt=null;this.cancel();};
 Controller.prototype.cancel=function(){var op=this.operation;if(op){op.cancelled=true;if(op.channel)op.channel.close();}this.connected=false;};
 Controller.prototype.schedule=function(ms){var self=this;clearTimeout(this.timer);if(!this.active||(!this.saved.enabled&&!this.busy))return;this.timer=setTimeout(function(){self.timer=null;self.tick();},ms);if(this.timer.unref)this.timer.unref();};
 Controller.prototype.save=function(p){
@@ -166,7 +166,12 @@ Controller.prototype.save=function(p){
 };
 Controller.prototype.tick=function(){
     var self=this,gen=this.gen;if(!this.active||(!this.saved.enabled&&!this.busy)||this.sampling)return Promise.resolve();
-    if(!this.rootConnected()){this.native='unknown';this.stable=null;this.transition=null;this.cancel();this.schedule(2500);return Promise.resolve();}
+    if(!this.rootConnected()){
+        if(this.native!=='unknown')this.log('Native state unavailable: root connection lost');
+        this.native='unknown';this.stable=null;this.transition=null;this.cancel();
+        if(this.saved.enabled)this.note='Native state unavailable; no Art writes';
+        this.schedule(2500);return Promise.resolve();
+    }
     if(!this.ready()){this.schedule(1000);return Promise.resolve();}
     this.sampling=true;
     return Promise.resolve().then(function(){return self.readMonitor(function(){return self.active&&self.gen===gen;});}).then(function(s){
@@ -176,19 +181,25 @@ Controller.prototype.tick=function(){
         else if(self.stable&&self.now()-self.stable.at>10000)self.stable=null;
         if(prev!==s)self.log('Native state: '+s);
         if(s!=='art-awake'){
+            // Keep a confirmed sleep/other observation across temporary loss of state.
+            if(s==='art-asleep'||s==='other')self.pendingEntry=s;
             self.transition=null;if(self.busy)self.cancel();
             if(prev!==s&&self.saved.enabled)self.note=s==='art-asleep'?'Native Art standby; no Art connection':'Waiting for native Art Mode transition';
             return;
         }
         var from=prev==='unknown'&&previousStable&&self.now()-previousStable.at<=10000?previousStable.state:prev;
-        if(self.saved.enabled&&(from==='art-asleep'||from==='other')){
-            self.transition={due:self.now()+1500,expires:self.now()+15000};self.log(from==='art-asleep'?'Native Art wake detected':'Native Art entry detected');
+        var recover=prev==='unknown'&&(self.lastReconcileAt===null||self.now()-self.lastReconcileAt>=30000);
+        if(self.saved.enabled&&!self.transition&&(self.pendingEntry||from==='art-asleep'||from==='other'||recover)){
+            var reason=self.pendingEntry||from;
+            // Do not race the native app's late artwork replacement.
+            self.transition={due:self.now()+6000,expires:self.now()+25000};
+            self.log(reason==='art-asleep'?'Native Art wake detected':reason==='other'?'Native Art entry detected':'Art awake: reconciling after startup or state recovery');
             self.note='Waiting for Art display to settle';
         }
         if(!self.transition)return;
-        if(self.now()>self.transition.expires){self.transition=null;self.note='Art transition expired';return;}
+        if(self.now()>self.transition.expires){self.transition=null;self.pendingEntry=null;self.lastReconcileAt=self.now();self.note='Art transition expired';return;}
         if(!self.busy&&self.canOperate()&&self.now()>=self.transition.due){
-            self.transition=null;self.restore().catch(function(){});
+            self.transition=null;self.pendingEntry=null;self.lastReconcileAt=self.now();self.restore().catch(function(){});
         }
     }).catch(function(e){if(self.gen===gen){self.native='unknown';self.stable=null;self.transition=null;self.cancel();if(self.saved.enabled)self.note='Native state unavailable; no Art writes';self.log('Native state read failed');}})
       .finally(function(){self.sampling=false;if(self.active&&(self.saved.enabled||self.busy))self.schedule(self.transition?500:2500);});
@@ -262,7 +273,7 @@ Controller.prototype.restore=function(){
     this.note='Checking artwork after native Art wake or entry';
     return this.run(function(request){
         return current(request).then(function(shown){
-            if(own(shown))return self.delay(1500).then(function(){return current(request);});
+            if(own(shown))return self.delay(4000).then(function(){return current(request);});
             return shown;
         }).then(function(shown){
             if(own(shown))return {skipped:true};

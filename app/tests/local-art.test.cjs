@@ -67,19 +67,37 @@ ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_
   let a=new Controller({file,make,readNative:async()=>state,now:()=>now,delay:async()=>{}});a.schedule=()=>{};a.start();assert.equal(connections.length,0);
   a.save({enabled:true,photo:'MY_F1234'});await a.tick();assert.equal(connections.length,0);assert.equal(a.native,'art-asleep');
   await assert.rejects(a.show('MY_F1234'),/not confirmed awake/);assert.equal(connections.length,0);
-  state='art-awake';await a.tick();assert.equal(connections.length,0);now+=1600;await a.tick();await finish(a);
+  state='art-awake';await a.tick();assert.equal(connections.length,0);now+=6100;await a.tick();await finish(a);
   assert.equal(requests.filter(x=>x[0]==='select_image').length,1);assert.equal(artwork,'MY_F1234');assert.equal(a.note,'Personal artwork verified by Art API');assert(connections[0].closed);
   await a.tick();assert.equal(connections.length,1);
   // New sleep / wake: no connection while asleep, and no write when own art stays selected.
   state='art-asleep';await a.tick();assert.equal(connections.length,1);
-  state='unknown';now+=1000;await a.tick();state='art-awake';await a.tick();now+=1600;await a.tick();await finish(a);
+  state='unknown';now+=1000;await a.tick();state='art-awake';await a.tick();now+=6100;await a.tick();await finish(a);
   assert.equal(requests.filter(x=>x[0]==='select_image').length,1);assert.equal(a.note,'Personal artwork already selected');
-  state='other';await a.tick();artwork='SAM-F9999';state='art-awake';await a.tick();now+=1600;await a.tick();await finish(a);assert.equal(requests.filter(x=>x[0]==='select_image').length,2);
+  state='other';await a.tick();artwork='SAM-F9999';state='art-awake';await a.tick();now+=6100;await a.tick();await finish(a);assert.equal(requests.filter(x=>x[0]==='select_image').length,2);
   // Sleeping before due cancels, even when default art is present.
-  state='art-asleep';await a.tick();state='art-awake';await a.tick();state='art-asleep';now+=1600;await a.tick();assert.equal(requests.filter(x=>x[0]==='select_image').length,2);
+  state='art-asleep';await a.tick();state='art-awake';await a.tick();state='art-asleep';now+=6100;await a.tick();assert.equal(requests.filter(x=>x[0]==='select_image').length,2);
   a.save({enabled:false,photo:'MY_F1234'});assert.equal(new Controller({file,make}).status().enabled,false);
   state='art-awake';artwork='SAM-F9999';assert((await a.show('MY_F1234')).ok);assert.equal(artwork,'MY_F1234');
   assert.equal(requests.filter(x=>x[0]==='select_image').length,3);a.stop();
+  // A confirmed sleep may survive a temporarily disconnected root agent.
+  let online=true,lateDefault=false;
+  const recovered=new Controller({file,make,readNative:async()=>state,rootConnected:()=>online,now:()=>now,delay:async(ms)=>{if(ms===4000&&lateDefault){artwork='SAM-F9999';lateDefault=false;}}});
+  recovered.schedule=()=>{};recovered.save({enabled:true,photo:'MY_F1234'});
+  state='art-asleep';await recovered.tick();online=false;await recovered.tick();
+  assert.equal(recovered.native,'unknown');assert.equal(recovered.pendingEntry,'art-asleep');
+  online=true;state='art-awake';artwork='MY_F1234';lateDefault=true;await recovered.tick();
+  assert(recovered.events.some(e=>e.event==='Native Art wake detected'));
+  const before=requests.filter(x=>x[0]==='select_image').length;
+  now+=5999;await recovered.tick();assert.equal(requests.filter(x=>x[0]==='select_image').length,before);
+  now++;await recovered.tick();await finish(recovered);assert.equal(requests.filter(x=>x[0]==='select_image').length,before+1);
+  assert.equal(artwork,'MY_F1234');await recovered.tick();assert.equal(requests.filter(x=>x[0]==='select_image').length,before+1);
+  // A momentary loss in an already reconciled awake episode cannot cause another selection.
+  online=false;await recovered.tick();online=true;await recovered.tick();now+=6100;await recovered.tick();
+  assert.equal(requests.filter(x=>x[0]==='select_image').length,before+1);
+  // Explicit enable on an already fully awake Art view permits one bounded check.
+  recovered.save({enabled:true,photo:'MY_F1234'});artwork='SAM-F9999';await recovered.tick();now+=6100;await recovered.tick();await finish(recovered);
+  assert.equal(requests.filter(x=>x[0]==='select_image').length,before+2);recovered.save({enabled:false,photo:'MY_F1234'});recovered.stop();
   // A standby event while the channel is opening must cancel before a write.
   state='art-awake';let release,opening;
   const cancelled=new Controller({file,readNative:async()=>state,delay:async()=>{},make(event){opening={wait:new Promise(ok=>release=ok),event,request(){assert.fail('request after standby');},close(){this.closed=true;release();}};return opening;}});
