@@ -93,9 +93,9 @@ Gate.prototype.sample=function(state,now,eligible){
 function quote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Recovery(opts){
- this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note='Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;
+ this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.rootConnected=opts.rootConnected||opts.available;this.permitted=opts.permitted||function(){return true;};this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note='Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;
 }
-Recovery.prototype.status=function(){return {enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown};};
+Recovery.prototype.status=function(){return {enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null};};
 // Local, bounded, in-memory trace. Deduplicate steady states; keep the most
 // recent unrecognized snapshot independently even if the remaining ring fills.
 function boundedOutput(v){var q=String(v||'').trim();return q.length>2048?q.slice(0,2048)+' [truncated]':q;}
@@ -112,9 +112,25 @@ Recovery.prototype.recordState=function(r,state){
  if(this.trace.length>12)this.trace.shift();
  if(state==='unknown')this.lastUnknown=sample;
 };
-Recovery.prototype.stop=function(note){this.gen++;this.enabled=false;clearTimeout(this.timer);clearTimeout(this.connectTimer);if(this.cancelConnect)this.cancelConnect();this.cancelConnect=null;this.timer=null;this.connectTimer=null;this.remotes.forEach(function(r){r.stop();});this.remotes=[];if(this.socket)this.socket.destroy();if(this.server)this.server.close();this.socket=null;this.server=null;this.sample=null;this.latestNative=null;this.awaitingWake=null;this.gate=new Gate();this.note=note||'Disabled';};
+Recovery.prototype.stop=function(note){this.gen++;this.enabled=false;clearTimeout(this.timer);clearTimeout(this.connectTimer);if(this.cancelConnect)this.cancelConnect();this.cancelConnect=null;this.timer=null;this.connectTimer=null;this.remotes.forEach(function(r){r.stop();});this.remotes=[];if(this.socket)this.socket.destroy();if(this.server)this.server.close();this.socket=null;this.server=null;this.sample=null;this.latestNative=null;this.awaitingWake=null;this.rootGap=null;this.gate=new Gate();this.note=note||'Disabled';};
 Recovery.prototype.power=function(event){if(this.enabled&&event.code===116&&(event.action==='down'||event.action==='repeat')){this.gate.power(this.now());if(this.daily){this.stop('Physical power key: day trial stopped; start again while awake');return;}this.note='Physical power key: recovery blocked until awake again';}};
-Recovery.prototype.healthy=function(){return this.available()&&this.remotes.length>0&&this.remotes.every(function(r){return r.status().policy.connected;})&&this.socket&&!this.socket.destroyed&&this.sample&&this.now()-this.sample.at<=1500;};
+Recovery.prototype.streamsHealthy=function(){return this.remotes.length>0&&this.remotes.every(function(r){return r.status().policy.connected;})&&this.socket&&!this.socket.destroyed&&this.sample&&this.now()-this.sample.at<=1500;};
+Recovery.prototype.healthy=function(){return this.available()&&this.streamsHealthy();};
+// A root transport drop is not itself a gap in passive monitoring. Keep the
+// existing authenticated streams, but never issue a command while root is down.
+Recovery.prototype.pauseRoot=function(){
+ if(!this.enabled)return;
+ if(!this.permitted()||!this.streamsHealthy())return this.stop('Passive monitoring lost; recovery stopped');
+ if(this.awaitingWake!==null||this.gate.attempted)return this.stop('Root lost during wake attempt; no retry');
+ if(this.rootGap===null){
+  this.rootGap=this.now();
+  // Only previously confirmed, armed sleep can survive the transport gap.
+  // A missed sleep entry or unrecognized state must be re-armed while awake.
+  if(this.gate.state!=='asleep'||!this.gate.armed)this.gate=new Gate();
+ }
+ this.latestNative=null;this.gate.waitSince=null;this.gate.awakeSince=null;this.nextInventory=0;
+ this.note='Root disconnected; passive monitoring continues; wake paused';
+};
 Recovery.prototype.eligible=function(){return this.healthy()&&this.sample.motion===1&&this.sample.light>=this.threshold;};
 Recovery.prototype.start=function(threshold,dry,daily){
  var self=this;
@@ -122,7 +138,7 @@ Recovery.prototype.start=function(threshold,dry,daily){
  if(daily!==undefined&&typeof daily!=='boolean'||daily===true&&dry)return Promise.reject(Error('Invalid day trial mode'));
  if(this.enabled)return Promise.reject(Error('Stop the previous wake trial first'));
  if(!this.available())return Promise.reject(Error('Root or passive remote monitoring unavailable; stop the Remapper listener/interception first'));
- this.enabled=true;this.threshold=threshold;this.dry=dry;this.daily=daily===true;this.awaitingWake=null;this.latestNative=null;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.note='Starting passive listeners';this.until=this.now()+(this.daily?12:2)*60*60*1000;var gen=++this.gen;
+ this.enabled=true;this.threshold=threshold;this.dry=dry;this.daily=daily===true;this.awaitingWake=null;this.latestNative=null;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.note='Starting passive listeners';this.until=this.now()+(this.daily?12:2)*60*60*1000;var gen=++this.gen;
  function current(){return self.enabled&&self.gen===gen;}
  return this.execute(READ,12000,current).then(function(r){
   if(!current())throw Error('Wake trial stopped');
@@ -189,16 +205,19 @@ Recovery.prototype.checkAwaiting=function(state){
 Recovery.prototype.tick=function(){
  var self=this;if(!this.enabled||this.reading)return;
  if(this.now()>=this.until)return this.stop(this.daily?'Twelve-hour day trial ended':'Two-hour trial ended');
- if(!this.healthy())return this.stop('Sensor or remote data unavailable; recovery stopped');
+ if(!this.permitted()||!this.streamsHealthy())return this.stop('Sensor or remote data unavailable; recovery stopped');
+ if(!this.rootConnected()){this.pauseRoot();this.schedule();return;}
+ if(!this.available())return this.stop('Root or passive monitoring unavailable; recovery stopped');
  if(!this.ready()){this.gate.waitSince=null;this.schedule();return;}
  var gen=this.gen;function live(){return self.enabled&&self.gen===gen&&self.healthy();}
- this.reading=true;var verify=this.now()>=this.nextInventory;
+ this.reading=true;var verify=this.rootGap!==null||this.now()>=this.nextInventory,dispatching=false;
  return Promise.resolve().then(function(){
   if(!verify)return;
   return self.inventory().then(function(list){if(list.filter(function(d){return d.selectable;}).map(function(d){return d.node;}).sort().join('|')!==self.nodes)throw Error('Physical remote inventory changed');self.nextInventory=self.now()+15000;});
  }).then(function(){if(!live())throw Error('Monitoring unavailable');return self.execute(READ,12000,live);}).then(function(r){
   if(!live())throw Error('Monitoring unavailable');
   var state=decode(r);self.recordState(r,state);
+  if(self.rootGap!==null){self.rootGap=null;self.reconnects++;self.gate.waitSince=null;}
   if(self.checkAwaiting(state))return;
   var eligible=self.eligible(),wake=self.gate.sample(state,self.now(),eligible);
   self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='standby'?'Native Art standby transition; waiting':(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode')));
@@ -208,11 +227,16 @@ Recovery.prototype.tick=function(){
   self.last=new Date().toISOString();
   if(self.dry){self.note='Dry run: would wake now';return self.stop('Dry run confirmed: would wake (no key sent)');}
   // One attempt per confirmed sleep cycle. No retry; day mode requires a confirmed awake interval.
-  var lastPower=self.gate.lastPower;
+  var lastPower=self.gate.lastPower;dispatching=true;
   return self.execute(GUARD,12000,function(){return live()&&self.eligible()&&self.gate.attempted&&self.gate.state==='asleep'&&self.gate.lastPower===lastPower;}).then(function(x){
    if(!self.enabled||self.gen!==gen)return;
    self.finishWakeAttempt(x);
   });
- }).catch(function(e){if(self.enabled&&self.gen===gen)self.stop(e.message);}).finally(function(){self.reading=false;if(self.enabled&&self.gen===gen)self.schedule();});
+ }).catch(function(e){
+  if(self.enabled&&self.gen===gen){
+   if(!dispatching&&(!self.rootConnected()||String(e.message).toLowerCase()==='root agent disconnected'))self.pauseRoot();
+   else self.stop(e.message);
+  }
+ }).finally(function(){self.reading=false;if(self.enabled&&self.gen===gen)self.schedule();});
 };
 module.exports={Recovery:Recovery,Gate:Gate,decode:decode,photoState:photoState,READ:READ,GUARD:GUARD};

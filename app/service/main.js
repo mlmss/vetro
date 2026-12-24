@@ -67,6 +67,8 @@ var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,co
 var artWakeModule=require('./art-wake.js');
 var artWake = new artWakeModule.Recovery({execute:agentExecute,
     inventory:function(){return physical.inventory().then(selectableRemotes);},
+    rootConnected:function(){return platform.status().agent.connected;},
+    permitted:function(){return serviceOwner&&inputLifecycleActive&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
     available:function(){return serviceOwner&&inputLifecycleActive&&platform.status().agent.connected&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
     ready:function(){return queuedCommands===0;}});
 var liveSensorProbe=new (require('./live-sensors.js').Probe)({execute:agentExecute});

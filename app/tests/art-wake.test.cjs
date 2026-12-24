@@ -71,4 +71,20 @@ const ps=require('../service/art-wake.js').photoState;
 assert.equal(ps(awake),'art-awake');assert.equal(ps(asleep),'art-asleep');assert.equal(ps(standby),'art-asleep');
 assert.equal(ps({...asleep,stdout:asleep.stdout.replace('org.tizen.art-app','com.samsung.tv.csfs')}),'unknown');
 assert.equal(ps({...awake,stdout:awake.stdout.replace('org.tizen.art-app','org.tizen.tv-viewer')}),'other');
-console.log('Art wake gate, native trace and day trial tests passed');
+// Root loss: leave passive listeners open, discard motion dwell, preserve only
+// confirmed armed sleep, and never retry an uncertain dispatched key.
+let root=true,passive=true,permitted=true,commands=0,clock=10000,inventoryChecks=0;
+const rec=new Recovery({execute:async(cmd)=>{commands++;return asleep;},inventory:async()=>{inventoryChecks++;return [{node:'/dev/input/event1',selectable:true}];},available:()=>root&&permitted,rootConnected:()=>root,permitted:()=>permitted,ready:()=>true,now:()=>clock});
+rec.enabled=true;rec.daily=true;rec.until=999999;rec.gate=arm();rec.gate.sample('asleep',6000,true);
+rec.nodes='/dev/input/event1';rec.remotes=[{status:()=>({policy:{connected:passive}}),stop:()=>{}}];rec.socket={destroyed:false,destroy:()=>{}};rec.sample={motion:1,light:6,at:clock};rec.schedule=()=>{};
+root=false;rec.tick();assert(rec.enabled);assert(rec.status().waitingForRoot);assert(rec.gate.armed);assert.equal(rec.gate.waitSince,null);assert.equal(commands,0);
+clock+=1000;rec.sample.at=clock;root=true;rec.tick();
+async function finishReconnectTests(){
+ while(rec.reading)await new Promise(r=>setImmediate(r));
+ assert.equal(inventoryChecks,1);assert.equal(rec.status().reconnects,1);assert(!rec.status().waitingForRoot);assert.equal(commands,1);assert.equal(rec.sent,0);
+ root=false;rec.tick();assert(rec.enabled);rec.power({code:116,action:'down'});assert(!rec.enabled);
+ rec.enabled=true;rec.remotes=[{status:()=>({policy:{connected:passive}}),stop:()=>{}}];rec.socket={destroyed:false,destroy:()=>{}};rec.sample={motion:1,light:6,at:clock};rec.gate=arm();rec.gate.sample('asleep',6000,false);passive=false;rec.tick();assert(!rec.enabled);
+ rec.enabled=true;passive=true;rec.remotes=[{status:()=>({policy:{connected:true}}),stop:()=>{}}];rec.socket={destroyed:false,destroy:()=>{}};rec.sample={motion:1,light:6,at:clock};rec.gate=arm();rec.gate.sample('asleep',6000,true);rec.gate.sample('asleep',11000,true);rec.pauseRoot();assert(!rec.enabled);
+ console.log('Art wake gate, native trace, root transport recovery and day trial tests passed');
+}
+finishReconnectTests().catch(e=>{console.error(e);process.exitCode=1;});

@@ -9,3 +9,7 @@ These limits and the integration are experimental; on-device validation is requi
 ### Personal Art reconciliation
 
 When enabled, a confirmed native sleep or other foreground state is retained across temporary loss of the state connection. A freshly confirmed awake Art screen then schedules one artwork check after six seconds. Initial enable or unknown-to-awake recovery also permits a bounded reconciliation, throttled to 30 seconds if there is no confirmed sleep/other transition. If the first artwork read is personal, read again four seconds later before deciding no action is needed. No API connection or selection in sleep/unknown; one selection at most per reconciliation and only if the current artwork is a Samsung default. Existing native wake/power behavior is unchanged. Backup: `backup/before-v078-art-photo-reconcile`.
+
+## Root transport recovery trial
+
+A transient root disconnect pauses all native reads and wake commands while the existing authenticated passive remote and sensor streams remain healthy. A power press still stops the day trial; a lost observer or stale sensor stream stops it instead of reconnecting blindly. On return, recheck remote inventory and native state, restart motion dwell, and retain arming only from previously confirmed native Art sleep. An uncertain dispatched wake is not retried. Other foreground apps remain excluded; duration and key caps remain for validation. A device test across actual transport loss is required before considering a permanent mode.
