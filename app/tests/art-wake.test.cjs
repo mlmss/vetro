@@ -108,4 +108,23 @@ async function finishSensorTests(){
  s.enabled=true;s.remotes=[{status:()=>({policy:{connected:false}}),stop:()=>{}}];s.sensorLost('Sensor stream closed');assert(!s.enabled);
  console.log('Sensor transport repair, native wake confirmation and physical power stop passed');
 }
-finishReconnectTests().then(finishSensorTests).catch(e=>{console.error(e);process.exitCode=1;});
+async function finishWakeRootTests(){
+ let root3=true,remote3=true,clock3=10000,state3=asleep,cmds=[];
+ const z=new Recovery({execute:async cmd=>{cmds.push(cmd);return state3;},inventory:async()=>[{node:'/dev/input/event1',selectable:true}],available:()=>root3,rootConnected:()=>root3,permitted:()=>true,ready:()=>true,now:()=>clock3});
+ z.enabled=true;z.daily=true;z.until=999999;z.nodes='/dev/input/event1';
+ const attach=()=>{z.remotes=[{status:()=>({policy:{connected:remote3}}),stop:()=>{}}];z.socket={destroyed:false,destroy(){this.destroyed=true;}};z.sample={motion:1,light:6,at:clock3};};
+ attach();z.schedule=()=>{};z.gate=arm();z.gate.sample('asleep',6000,true);assert(z.gate.sample('asleep',11000,true));
+ z.finishWakeAttempt({exit_code:0});assert.equal(z.sent,1);assert.equal(z.awaitingWake,40000);
+ root3=false;z.tick();assert(z.enabled);assert(z.status().waitingForRoot);assert(z.status().awaitingWake);assert.equal(z.awaitingWake,100000);assert.equal(cmds.length,0);
+ clock3=50000;z.sample.at=clock3;z.tick();assert(z.enabled);assert.equal(z.awaitingWake,100000);assert.equal(cmds.length,0);
+ root3=true;state3=awake;z.tick();while(z.reading)await new Promise(r=>setImmediate(r));
+ assert(z.enabled);assert.equal(z.sent,1);assert.equal(z.wakeConfirmations,1);assert.equal(z.awaitingWake,null);assert(!z.gate.armed);assert.equal(z.status().reconnects,1);
+ assert.equal(cmds.filter(c=>c===GUARD).length,0);
+ // A second acknowledged cycle cannot repeatedly extend its timeout.
+ z.gate.attempted=true;z.finishWakeAttempt({exit_code:0});root3=false;z.tick();const deadline=z.awaitingWake;clock3+=10000;z.sample.at=clock3;z.tick();assert.equal(z.awaitingWake,deadline);
+ z.power({code:116,action:'down'});assert(!z.enabled);
+ z.enabled=true;attach();z.gate=arm();z.gate.sample('asleep',6000,true);z.gate.sample('asleep',11000,true);z.pauseRoot();assert(!z.enabled);
+ z.enabled=true;attach();z.gate.attempted=true;z.finishWakeAttempt({exit_code:0});z.pauseRoot();clock3=z.awaitingWake+1;z.sample.at=clock3;z.tick();assert(!z.enabled);
+ console.log('Acknowledged wake survives root transport loss without repeating a key');
+}
+finishReconnectTests().then(finishSensorTests).then(finishWakeRootTests).catch(e=>{console.error(e);process.exitCode=1;});
