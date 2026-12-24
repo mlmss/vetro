@@ -9,8 +9,9 @@ const sample=(app,src,power='1',text='SOURCE_TYPE_HDMI1')=>[
 const art=sample('org.tizen.art-app','-1'),hdmi=sample('org.tizen.tv-viewer','13'),other=sample('org.tizen.tv-viewer','13','1','SOURCE_TYPE_HDMI2');
 assert.equal(state(art),'art');assert.equal(state(hdmi),'hdmi1');assert.equal(state(other),'other');
 assert.equal(state(sample('org.tizen.art-app','-1','0')),'screen-not-on');assert.equal(state(sample('org.tizen.art-app','-1','4')),'screen-not-on');assert.equal(state(''),'unknown');
-let gate=new Gate();assert.equal(gate.sample('hdmi1'),false);assert.equal(gate.sample('art'),false);assert.equal(gate.sample('hdmi1'),true);assert.equal(gate.sample('hdmi1'),false);
-for(const intermediate of ['unknown','other','screen-not-on']){gate=new Gate();gate.sample('art');gate.sample(intermediate);assert.equal(gate.sample('hdmi1'),false);}
+let gate=new Gate();assert.equal(gate.sample('hdmi1'),true);assert.equal(gate.sample('art'),false);assert.equal(gate.sample('hdmi1'),true);assert.equal(gate.sample('hdmi1'),false);
+for(const intermediate of ['unknown','other','screen-not-on']){gate=new Gate();gate.sample('art');gate.sample(intermediate);assert.equal(gate.sample('hdmi1'),true);}
+gate=new Gate();gate.sample('hdmi1');gate.sample('unknown');assert.equal(gate.sample('hdmi1'),false);
 assert.equal((REPAIR.match(/SetDeviceStreamPathByHdmiPort/g)||[]).length,1);
 assert(!/SetReceiver|SetVolume|SetARC|SetEnable|SendKey/.test(REPAIR));
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'cec-'));
@@ -71,9 +72,9 @@ function shell(scenario,command=REPAIR){return cp.execFileSync('sh',['-c',comman
  const expired=controller('expired',[art,hdmi,hdmi],['WAIT|no-cec-devices']);
  await expired.c.tick();await expired.c.tick();now+=15001;await expired.c.tick();
  assert.equal(expired.log.filter(x=>x===REPAIR).length,1);assert.match(expired.c.note,/timeout/);
- const left=controller('left',[art,hdmi,other,hdmi],['WAIT|no-cec-devices']);
+ const left=controller('left',[art,hdmi,other,hdmi],['WAIT|no-cec-devices','SKIP|active-source-present-or-unknown']);
  await left.c.tick();await left.c.tick();await left.c.tick();await left.c.tick();
- assert.equal(left.log.filter(x=>x===REPAIR).length,1);assert.equal(left.c.pending,null);
+ assert.equal(left.log.filter(x=>x===REPAIR).length,2);assert.equal(left.c.pending,null);
  const arcOff=controller('arc-off',[art,hdmi,hdmi],[noArc]);
  await arcOff.c.tick();await arcOff.c.tick();await arcOff.c.tick();
  assert.match(arcOff.c.note,/Kodi CEC source verified.*ARC not connected/);
@@ -104,6 +105,22 @@ function shell(scenario,command=REPAIR){return cp.execFileSync('sh',['-c',comman
  assert.match(fastExpired.c.note,/not verified before timeout/);
  assert.equal(fastExpired.log.filter(x=>x===FAST_REPAIR).length,1);
  assert.equal(fastExpired.log.filter(x=>x===VERIFY).length,0);
+ // The launcher or another native source may be between Art and HDMI1.
+ const home=controller('home',[art,other,hdmi,hdmi],['SENT|i 0\n'+verified]);home.c.save(true,true);
+ await home.c.tick();await home.c.tick();await home.c.tick();await home.c.tick();
+ assert.equal(home.log.filter(x=>x===FAST_REPAIR).length,1);
+ assert.equal(home.c.note,'Kodi CEC source verified');
+ const busy=controller('busy',[art,hdmi,hdmi],['SENT|i 0\n'+verified]);busy.c.save(true,true);
+ await busy.c.tick();busy.c.ready=()=>false;await busy.c.tick();busy.c.ready=()=>true;
+ await busy.c.tick();await busy.c.tick();assert.equal(busy.log.filter(x=>x===FAST_REPAIR).length,1);
+ const startup=controller('startup',[hdmi,hdmi],['SKIP|active-source-present-or-unknown']);startup.c.save(true,true);
+ await startup.c.tick();await startup.c.tick();assert.equal(startup.log.filter(x=>x===FAST_REPAIR).length,1);
+ const gap=controller('gap',[hdmi,'',hdmi,hdmi],['SENT|i 0\n'+verified]);gap.c.save(true,true);
+ await gap.c.tick();gap.c.connected=()=>false;await gap.c.tick();gap.c.connected=()=>true;
+ await gap.c.tick();await gap.c.tick();await gap.c.tick();assert.equal(gap.log.filter(x=>x===FAST_REPAIR).length,1);
+ const ambiguous=controller('ambiguous',[art,hdmi,hdmi],[]);ambiguous.c.save(true,true);
+ const oldExecute=ambiguous.c.execute;ambiguous.c.execute=async cmd=>{if(cmd===FAST_REPAIR){ambiguous.log.push(cmd);throw Error('link lost during write');}return oldExecute(cmd);};
+ await ambiguous.c.tick();await ambiguous.c.tick();await ambiguous.c.tick();assert.equal(ambiguous.log.filter(x=>x===FAST_REPAIR).length,1);
  const oldConfig=path.join(temp,'old-config');fs.writeFileSync(oldConfig,'{"enabled":true}');
  assert.equal(new Repair({file:oldConfig}).fast,false);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}

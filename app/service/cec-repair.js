@@ -1,5 +1,5 @@
 'use strict';
-// Opt-in LS03D preview: recover Kodi's CEC stream path after leaving native Art Mode.
+// Opt-in LS03D preview: recover Kodi's CEC stream path on confirmed entry to HDMI 1.
 // No power, volume, receiver, ARC/eARC, HDMI input switching or discovery commands.
 var fs=require('fs'),atomic=require('./atomic-file.js');
 var WAIT_MS=15000, RETRY_MS=500, MAX_ATTEMPTS=32;
@@ -18,7 +18,9 @@ function state(text){
     return 'other';
 }
 function Gate(){this.previous='unknown';}
-Gate.prototype.sample=function(s){var yes=this.previous==='art'&&s==='hdmi1';this.previous=s;return yes;};
+// A missing/failed observation is not a transition. A confirmed HDMI1 entry
+// (including the first observation after enabling) gets at most one repair window.
+Gate.prototype.sample=function(s){if(s==='unknown')return false;var yes=this.previous!=='hdmi1'&&s==='hdmi1';this.previous=s;return yes;};
 // All preconditions are checked again inside the same root shell immediately before
 // the single write. Never guess receiver/device indexes or route a different port.
 var PRECHECK=[
@@ -70,21 +72,21 @@ function Repair(opts){
 Repair.prototype.status=function(){return {enabled:this.enabled,fast:this.fast,current:this.current,note:this.note,last:this.last,busy:this.busy,port:1,expectedDevice:'Kodi'};};
 Repair.prototype.start=function(){this.running=true;this.schedule(0);};
 Repair.prototype.stop=function(){this.running=false;this.gen++;clearTimeout(this.timer);this.timer=null;this.gate=new Gate();this.pending=null;this.current='unknown';};
-Repair.prototype.save=function(enabled,fast){if(typeof enabled!=='boolean'||(fast!==undefined&&typeof fast!=='boolean'))throw Error('Expected enabled and optional fast booleans');fast=fast===undefined?this.fast:fast;atomic.write(fs,this.file,JSON.stringify({enabled:enabled,fast:fast}),{mode:384});this.stop();this.enabled=enabled;this.fast=fast;this.note=enabled?'Waiting for native Art Mode':'Disabled';this.start();return this.status();};
+Repair.prototype.save=function(enabled,fast){if(typeof enabled!=='boolean'||(fast!==undefined&&typeof fast!=='boolean'))throw Error('Expected enabled and optional fast booleans');fast=fast===undefined?this.fast:fast;atomic.write(fs,this.file,JSON.stringify({enabled:enabled,fast:fast}),{mode:384});this.stop();this.enabled=enabled;this.fast=fast;this.note=enabled?'Waiting for HDMI 1 entry':'Disabled';this.start();return this.status();};
 Repair.prototype.schedule=function(ms){var self=this;clearTimeout(this.timer);if(!this.running||!this.enabled)return;this.timer=setTimeout(function(){self.timer=null;self.tick();},ms);if(this.timer.unref)this.timer.unref();};
 Repair.prototype.tick=function(){
     var self=this;if(!this.running||!this.enabled)return Promise.resolve();
     if(this.busy)return Promise.resolve();
     if(this.pending&&this.now()>=this.pending.deadline){this.note=expiredNote(this.pending);this.pending=null;}
-    if(!this.connected()){this.pending=null;this.gate=new Gate();this.note='Root agent disconnected';this.schedule(1000);return Promise.resolve();}
-    if(!this.ready()){this.gate=new Gate();this.schedule(this.pending?RETRY_MS:1000);return Promise.resolve();}
+    if(!this.connected()){this.pending=null;this.note='Root agent disconnected';this.schedule(1000);return Promise.resolve();}
+    if(!this.ready()){this.schedule(this.pending?RETRY_MS:1000);return Promise.resolve();}
     var gen=this.gen;function live(){return self.running&&self.enabled&&self.gen===gen;}
     this.busy=true;
     return Promise.resolve().then(function(){return self.execute(READ,3000,live);}).then(function(r){
         if(!live())return;self.current=state(checked(r));var recover=self.gate.sample(self.current);
-        if(self.current!=='hdmi1'){self.pending=null;if(self.current==='art')self.note='Art Mode observed; waiting for HDMI 1';return;}
+        if(self.current!=='hdmi1'){self.pending=null;self.note=self.current==='art'?'Art Mode observed; waiting for HDMI 1':self.current==='unknown'?'Native state unavailable; no repair':'Waiting for HDMI 1 entry';return;}
         if(recover)self.pending={deadline:self.now()+WAIT_MS,attempts:0};
-        if(!self.pending)return;
+        if(!self.pending){if(self.note==='Root agent disconnected'||self.note==='Native state unavailable; no repair')self.note='HDMI 1 unchanged; no automatic retry';return;}
         if(self.now()>=self.pending.deadline||self.pending.attempts>=MAX_ATTEMPTS){self.note=expiredNote(self.pending);self.pending=null;return;}
         var attempt=self.pending;attempt.attempts++;
         function attemptLive(){return live()&&self.pending===attempt&&self.now()<attempt.deadline;}
@@ -111,6 +113,6 @@ Repair.prototype.tick=function(){
             if(self.fast&&!verified(t)){self.pending={deadline:self.now()+WAIT_MS,attempts:0,verify:true};self.note='Fast command sent; waiting for Kodi source'+arcInfo(t);}
 
         });
-    }).catch(function(e){if(live()){self.note=e.message;self.gate=new Gate();self.pending=null;}}).finally(function(){self.busy=false;if(live())self.schedule(self.pending?RETRY_MS:self.current==='art'?750:2500);else if(self.running&&self.enabled)self.schedule(1000);});
+    }).catch(function(e){if(live()){self.note=e.message;self.pending=null;}}).finally(function(){self.busy=false;if(live())self.schedule(self.pending?RETRY_MS:self.current==='art'?750:2500);else if(self.running&&self.enabled)self.schedule(1000);});
 };
 module.exports={Repair:Repair,Gate:Gate,state:state,READ:READ,REPAIR:REPAIR,FAST_REPAIR:FAST_REPAIR,VERIFY:VERIFY};
