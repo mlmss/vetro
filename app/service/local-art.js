@@ -2,7 +2,7 @@
 // Experimental local Frame control. No Samsung account, cloud, shell or sensor writes.
 var fs=require('fs'),tls=require('tls'),crypto=require('crypto'),os=require('os'),net=require('net');
 var atomic=require('./atomic-file.js'), remote=require('./samsung-remote.js');
-var MAX=1024*1024, CATEGORY='MY-C0002', WINDOW=10000, REQUEST_TIMEOUT=20000;
+var frameLimit=1024*1024, CATEGORY='MY-C0002', WINDOW=10000, REQUEST_TIMEOUT=20000;
 // Use only addresses actually assigned to this TV; never take a remote host from a request.
 function localHost(hint,interfaces){
     if(!interfaces){try{interfaces=os.networkInterfaces();}catch(e){interfaces={};}}var all=[];
@@ -66,7 +66,7 @@ Channel.prototype.close=function(e){
     }else this.socket.destroy();this.onClose(error);
 };
 Channel.prototype.receive=function(b){
-    if(this.closed)return;this.buf=Buffer.concat([this.buf,b]);if(this.buf.length>MAX)throw Error('Art response too large');
+    if(this.closed)return;this.buf=Buffer.concat([this.buf,b]);if(this.buf.length>frameLimit)throw Error('Art response too large');
     if(!this.upgraded){
         var end=this.buf.indexOf('\r\n\r\n');if(end<0){if(this.buf.length>16384)throw Error('Invalid handshake');return;}
         var h=this.buf.slice(0,end).toString('latin1'),want=crypto.createHash('sha1').update(this.key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -79,14 +79,14 @@ Channel.prototype.receive=function(b){
         if(x[0]&112||x[1]&128)throw Error('Invalid art websocket frame');
         if(n===126){if(x.length<4)return;n=x.readUInt16BE(2);off=4;}
         else if(n===127){if(x.length<10)return;if(x.readUInt32BE(2)!==0)throw Error('Art response too large');n=x.readUInt32BE(6);off=10;}
-        if(n>MAX)throw Error('Art response too large');if(x.length<off+n)return;
+        if(n>frameLimit)throw Error('Art response too large');if(x.length<off+n)return;
         var body=x.slice(off,off+n);this.buf=x.slice(off+n);
         if(op===8){this.close(Error('Art channel closed'));return;}
         if(op===9){if(!fin||n>125)throw Error('Invalid ping');this.socket.write(maskedControl(10,body));continue;}
         if(op===10)continue;
         if(op===1){if(this.parts.length)throw Error('Unexpected text fragment');}
         else if(op!==0||!this.parts.length)throw Error('Unsupported art frame');
-        this.parts.push(body);this.partBytes+=body.length;if(this.partBytes>MAX)throw Error('Art response too large');
+        this.parts.push(body);this.partBytes+=body.length;if(this.partBytes>frameLimit)throw Error('Art response too large');
         if(fin){var text=Buffer.concat(this.parts).toString('utf8');this.parts=[];this.partBytes=0;this.message(JSON.parse(text));}
     }
 };
