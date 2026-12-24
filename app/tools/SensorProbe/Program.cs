@@ -109,10 +109,10 @@ internal static class Program
     }
     // The stream only observes both sensors. It cannot issue TV commands.
     // The service closes the loopback connection on disable; the helper also
-    // has a hard two-hour lifetime. No sensor attributes or system state writes.
-    static void StreamSensors(int port, string token)
+    // has a hard per-session lifetime of two or twelve hours. No sensor attributes or system state writes.
+    static void StreamSensors(int port, string token, int seconds)
     {
-        if(port<1024||port>65535||token.Length!=48||!System.Text.RegularExpressions.Regex.IsMatch(token,"^[0-9a-f]{48}$"))
+        if((seconds!=7200&&seconds!=43200)||port<1024||port>65535||token.Length!=48||!System.Text.RegularExpressions.Regex.IsMatch(token,"^[0-9a-f]{48}$"))
             throw new InvalidOperationException("Invalid stream arguments");
         var sensors=Inventory();
         var motion=sensors.FindAll(s=>s.Type==1281&&s.Name=="MOTION_RF");
@@ -142,7 +142,7 @@ internal static class Program
                 using(var writer=new System.IO.StreamWriter(tcp.GetStream(),new System.Text.UTF8Encoding(false)) {AutoFlush=true}){
                     writer.WriteLine(token);
                     long next=0;
-                    while(watch.ElapsedMilliseconds<7200000){
+                    while(watch.ElapsedMilliseconds<(long)seconds*1000){
                         for(int i=0;i<16&&g_main_context_iteration(IntPtr.Zero,0)!=0;i++){}
                         long now=watch.ElapsedMilliseconds;
                         if(now>=next){
@@ -170,7 +170,7 @@ internal static class Program
     static int Main(string[] args)
     {
         try {
-            if(args.Length==3&&args[0]=="stream"&&int.TryParse(args[1],out int port)){StreamSensors(port,args[2]);return 0;}
+            if(args.Length==4&&args[0]=="stream"&&int.TryParse(args[1],out int port)&&int.TryParse(args[3],out int seconds)){StreamSensors(port,args[2],seconds);return 0;}
             if(args.Length==1&&args[0]=="list") {
                 var pub=new List<object>();
                 foreach(var s in Inventory())pub.Add(s.Public());

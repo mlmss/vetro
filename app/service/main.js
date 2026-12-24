@@ -64,7 +64,8 @@ var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
-var artWake = new (require('./art-wake.js').Recovery)({execute:agentExecute,
+var artWakeModule=require('./art-wake.js');
+var artWake = new artWakeModule.Recovery({execute:agentExecute,
     inventory:function(){return physical.inventory().then(selectableRemotes);},
     available:function(){return serviceOwner&&inputLifecycleActive&&platform.status().agent.connected&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
     ready:function(){return queuedCommands===0;}});
@@ -73,6 +74,24 @@ var nativeArtModule=require('./native-art-settings.js');
 var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
     return agentExecute(nativeArtModule.NATIVE_READ,3000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return r.stdout;});
 }});
+function readPhotoNative(guard){
+    return agentExecute(artWakeModule.READ,12000,guard).then(function(r){return artWakeModule.photoState(r);});
+}
+var localArt=new (require('./local-art.js').Controller)({
+    file:'/opt/usr/home/owner/share/vetro-local-art-v078.json',
+    legacyFile:'/opt/usr/home/owner/share/vetro-local-art.json',
+    readNative:readPhotoNative,
+    readMonitor:function(guard){
+        if(artWake.enabled&&!localArt.busy){
+            var v=artWake.latestNative;
+            return Promise.resolve(v&&artWake.now()-v.at<=3000?v.state:'unknown');
+        }
+        return readPhotoNative(guard);
+    },
+    ready:function(){return serviceOwner&&platform.status().agent.connected&&queuedCommands===0&&!nativeArtSettings.busy;},
+    rootConnected:function(){return serviceOwner&&platform.status().agent.connected;},
+    canOperate:function(){return serviceOwner&&platform.status().agent.connected&&!nativeArtSettings.busy;}
+});
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
 // earlier build of the mode had disabled it (the mode itself never disables it any more: the boot of the TV waits for it).
@@ -1767,13 +1786,25 @@ var server = http.createServer(function (req, res) {
         if (url === '/art-wake') return readJsonBody(req,res,function(p){
             if(p&&p.action==='stop'){artWake.stop();return serveJson(res,artWake.status());}
             if(!p||p.action!=='start'||p.confirmed!==true||liveSensorProbe.busy)return serveJson(res,{error:'Stop sensor diagnostics and explicitly confirm a wake trial'},409);
-            artWake.start(p.threshold,p.dry).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+            artWake.start(p.threshold,p.dry,p.daily).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/live-sensors') return readJsonBody(req,res,function(p){
             if(artWake.enabled)return serveJson(res,{error:'Stop Art wake recovery before sensor diagnostics'},409);
             liveSensorProbe.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
+        if (url === '/local-art') return readJsonBody(req,res,function(p){
+            localArt.setAddress(req.socket&&req.socket.localAddress,PORT);
+            Promise.resolve().then(function(){
+                if(!p||p.confirmed!==true)throw Error('Explicit confirmation required');
+                if(p.action==='disable')return localArt.save({photo:localArt.saved.photo,enabled:false});
+                if(p.action==='save')return localArt.save(p);
+                if(p.action==='inspect')return localArt.inspect();
+                if(p.action==='show')return localArt.show(p.photo);
+                throw Error('Invalid personal Art action');
+            }).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
         if (url === '/native-art-settings') return readJsonBody(req,res,function(p){
+            if(localArt.busy)return serveJson(res,{error:'Personal Art operation in progress; wait before changing settings'},409);
             var hint=req.socket&&req.socket.localAddress;
             Promise.resolve().then(function(){
                 if(p&&p.action==='inspect')return nativeArtSettings.inspect(hint,PORT);
@@ -1838,6 +1869,7 @@ var server = http.createServer(function (req, res) {
     if (url === '/update') return serveJson(res, updater.status());
     if (url === '/screen/controls') return screenControls().read(auth.tvApp(req) && auth.hostOk(req)).then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/screen') return screenSummary().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
+    if (url === '/local-art') return serveJson(res,localArt.status());
     if (url === '/art-wake') return serveJson(res,artWake.status());
     if (url === '/cec-repair') return serveJson(res,cecRepair.status());
     if (url === '/exec') return handleExecStatus(res);
@@ -1887,6 +1919,7 @@ function becomeOwner() {
     platform.start();
     plugins.start();
     cecRepair.start();
+    localArt.setAddress(null,PORT);localArt.start();
 }
 function startListening() {
     server.listen(PORT, process.env.VETRO_BIND_HOST || '0.0.0.0');
@@ -2051,6 +2084,7 @@ var shuttingDown = false;
         shuttingDown = true;
         artWake.stop('Service stopped');
         cecRepair.stop();
+        localArt.stop();
         stopInputLifecycle();
         var done = false;
         function leave() { if (!done) { done = true; process.exit(0); } }
