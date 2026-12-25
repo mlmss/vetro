@@ -161,7 +161,7 @@ module.exports.networkMonitor=(function(){
 'use strict';
 var net=require('net'),crypto=require('crypto');
 var AWK="# Only numeric IP, port, direction, protocol, timestamps and counts are emitted.\n# Never write the input line or any application data.\nBEGIN {\n  OFS=\"\\t\"; n=split(addresses,a,\" \"); for(i=1;i<=n;i++) local[tolower(a[i])]=1;\n  bucket=-1; packets=0; invalid=0; overflow=0; rows=0; capped=0;\n}\nfunction stat() {\n  print packets,invalid,overflow,rows > stats; close(stats);\n}\nfunction flush( k,v) {\n  for(k in hits) {\n    if(rows>=maxrows){capped=1;break}\n    split(k,v,SUBSEP);\n    print bucket, v[1],v[2],v[3],v[4],first[k],last[k],hits[k],sizes[k];\n    rows++;\n  }\n  fflush(); stat();\n  for(k in hits){delete hits[k];delete sizes[k];delete first[k];delete last[k]}\n  groups=0;\n  if(capped){print \"row-limit\" > limit;close(limit)}\n}\nfunction endpoint(s, p) {\n  p=s; sub(/^.*\\./,\"\",p);\n  if(p !~ /^[0-9]+$/ || p+0>65535 || p+0<0)return \"\";\n  sub(/\\.[0-9]+$/,\"\",s);\n  if(length(s)>45 || s !~ /^[0-9A-Fa-f:.]+$/ || s !~ /[.:]/)return \"\";\n  eport=p+0;return tolower(s);\n}\n{\n  if($1 !~ /^[0-9]+(\\.[0-9]+)?$/){invalid++;next}\n  i=2;while(i<=NF && $i!=\"IP\" && $i!=\"IP6\")i++;\n  if(i+4>NF || $(i+2)!=\">\"){invalid++;next}\n  src=endpoint($(i+1));sp=eport;\n  target=$(i+3);sub(/:$/,\"\",target);\n  dst=endpoint(target);dp=eport;\n  if(src==\"\" || dst==\"\"){invalid++;next}\n  if((src in local) && !(dst in local)){dir=\"out\";peer=dst;port=dp}\n  else if((dst in local) && !(src in local)){dir=\"in\";peer=src;port=sp}\n  else next;\n  proto=tolower($(i+4));sub(/,$/,\"\",proto);\n  if(proto!=\"tcp\" && proto!=\"udp\"){invalid++;next}\n  size=0;\n  if(proto==\"tcp\" && $(i+5) ~ /^[0-9]+$/)size=$(i+5)+0;\n  else if(proto==\"udp\" && $(i+5)==\"length\" && $(i+6) ~ /^[0-9]+$/)size=$(i+6)+0;\n  if(size>65535)size=0;\n  t=int($1); b=int(t/300)*300;\n  if(bucket!=-1 && b!=bucket){flush();if(capped)exit}\n  bucket=b;packets++;\n  k=dir SUBSEP proto SUBSEP peer SUBSEP port;\n  if(!(k in hits)){\n    if(groups>=maxgroups){overflow++;next}\n    groups++;first[k]=t;hits[k]=0;sizes[k]=0;\n  }\n  hits[k]++;sizes[k]+=size;last[k]=t;\n}\nEND {if(!capped && bucket!=-1)flush();else stat()}\n";
-var WORKER="#!/bin/sh\n# Detached capture with no packet files; the FIFO passes text to the bounded parser.\nset -u\numask 077\nD=\"$1\"; id=\"$2\"; duration=\"$3\"\ncd \"$D\" || exit 1\ncap=\"\"; parser=\"\"; stopped=0\nfinish(){\n  trap - TERM INT HUP EXIT\n  if [ -n \"$cap\" ]; then kill -TERM \"$cap\" 2>/dev/null || :; wait \"$cap\" 2>/dev/null || :; fi\n  if [ -n \"$parser\" ]; then wait \"$parser\" 2>/dev/null || :; fi\n  rm -f fifo\n  date +%s > ended\n  if [ -f limit ]; then echo limit > state\n  elif [ \"$stopped\" = 1 ]; then echo stopped > state\n  elif [ \"$stopped\" = 2 ]; then echo complete > state\n  else echo interrupted > state; fi\n}\ntrap 'stopped=1; exit 0' TERM INT HUP\ntrap finish EXIT\naddresses=$(cat addresses) || exit 1\nmkfifo fifo || exit 1\nawk -v addresses=\"$addresses\" -v stats=stats -v limit=limit -v maxrows=30000 -v maxgroups=2048 -f aggregate.awk < fifo > rows.tsv &\nparser=$!\ntcpdump -i any -p -nn -q -tt -l -s 96 'tcp or udp' > fifo 2> capture.err &\ncap=$!\necho running > state\n# Bound by monotonic uptime, not the TV's wall clock or browser lifetime.\nstart=$(awk '{print int($1)}' /proc/uptime)\nwhile kill -0 \"$cap\" 2>/dev/null && kill -0 \"$parser\" 2>/dev/null; do\n  [ ! -f stop ] || { stopped=1; break; }\n  now=$(awk '{print int($1)}' /proc/uptime)\n  if [ \"$((now-start))\" -ge \"$duration\" ]; then stopped=2; break; fi\n  # The diagnostic sidecar is capped independently.\n  [ \"$(wc -c < capture.err)\" -le 16384 ] || break\n  sleep 2\ndone\nexit 0\n";
+var WORKER="#!/bin/sh\n# Detached capture with no packet files; the FIFO passes text to the bounded parser.\nset -u\numask 077\nD=\"$1\"; id=\"$2\"; duration=\"$3\"; awkProgram=\"$4\"\ncd \"$D\" || exit 1\ncap=\"\"; parser=\"\"; stopped=0\nfinish(){\n  trap - TERM INT HUP EXIT\n  if [ -n \"$cap\" ]; then kill -TERM \"$cap\" 2>/dev/null || :; wait \"$cap\" 2>/dev/null || :; fi\n  if [ -n \"$parser\" ]; then wait \"$parser\" 2>/dev/null || :; fi\n  rm -f fifo\n  date +%s > ended\n  if [ -f limit ]; then echo limit > state\n  elif [ \"$stopped\" = 1 ]; then echo stopped > state\n  elif [ \"$stopped\" = 2 ]; then echo complete > state\n  else echo interrupted > state; fi\n}\ntrap 'stopped=1; exit 0' TERM INT HUP\ntrap finish EXIT\naddresses=$(cat addresses) || exit 1\nmkfifo fifo || exit 1\nawk -v addresses=\"$addresses\" -v stats=stats -v limit=limit -v maxrows=30000 -v maxgroups=2048 \"$awkProgram\" < fifo > rows.tsv &\nparser=$!\ntcpdump -i any -p -nn -q -tt -l -s 96 'tcp or udp' > fifo 2> capture.err &\ncap=$!\necho running > state\n# Bound by monotonic uptime, not the TV's wall clock or browser lifetime.\nstart=$(awk '{print int($1)}' /proc/uptime)\nwhile kill -0 \"$cap\" 2>/dev/null && kill -0 \"$parser\" 2>/dev/null; do\n  [ ! -f stop ] || { stopped=1; break; }\n  now=$(awk '{print int($1)}' /proc/uptime)\n  if [ \"$((now-start))\" -ge \"$duration\" ]; then stopped=2; break; fi\n  # The diagnostic sidecar is capped independently.\n  [ \"$(wc -c < capture.err)\" -le 16384 ] || break\n  sleep 2\ndone\nexit 0\n";
 var BASE='/home/owner/share/vetro/network-monitor';
 var DURATIONS=[30,300,3600,86400,172800,259200];
 var MARKS=['art','art-sleep','kodi','standby','startup','app','other'];
@@ -175,7 +175,7 @@ var PRE=[
  '  case "$pid" in ""|*[!0-9]*) return 1;; esac',
  '  case "$tag" in ""|*[!0-9a-f]*) return 1;; esac',
  '  [ -r /proc/"$pid"/cmdline ] || return 1',
- '  tr "\\000" "\\n" </proc/"$pid"/cmdline | grep -Fx "$D/worker.sh" >/dev/null &&',
+ '  ( tr "\\000" "\\n" </proc/"$pid"/cmdline | grep -Fx "vetro-network-monitor-worker" >/dev/null || tr "\\000" "\\n" </proc/"$pid"/cmdline | grep -Fx "$D/worker.sh" >/dev/null ) &&',
  '  tr "\\000" "\\n" </proc/"$pid"/cmdline | grep -Fx "$tag" >/dev/null',
  '}',
  'match_session(){ [ -f "$D/id" ] && [ "$(cat "$D/id")" = "$1" ] || { echo "Recording changed or absent" >&2; exit 1; }; }'
@@ -202,6 +202,7 @@ var STATUS=PRE+'\n'+[
 ].join('\n');
 function wrap(script){return 'echo '+Buffer.from("nsenter -t 1 -m -n -- /bin/sh <<'VETRO_NET_MONITOR'\n"+script+"\nVETRO_NET_MONITOR\n").toString('base64')+' | base64 -d | sh';}
 function id(v){if(typeof v!=='string'||!/^[a-f0-9]{24}$/.test(v))throw Error('Recording ID required');return v;}
+function quote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function startScript(tag,duration){
  if(DURATIONS.indexOf(duration)<0)throw Error('Invalid recording duration');
  return PRE+'\nset -e\n'+PROBE+'\n'+[
@@ -213,15 +214,13 @@ function startScript(tag,duration){
   'echo starting > "$D/state"',
   'ip -o addr show | awk \'$3=="inet" || $3=="inet6" {sub(/\\/.*/,"",$4); if($4!="127.0.0.1" && $4!="::1") printf "%s ",$4} END {print ""}\' > "$D/addresses"',
   '[ -n "$(tr -d " \\n" < "$D/addresses")" ] || { echo "No non-loopback local IP" >&2; exit 1; }',
-  'cat > "$D/aggregate.awk" <<\'VETRO_NET_AWK\'\n'+AWK+'\nVETRO_NET_AWK',
-  'cat > "$D/worker.sh" <<\'VETRO_NET_WORKER\'\n'+WORKER+'\nVETRO_NET_WORKER',
-  'nohup /bin/sh "$D/worker.sh" "$D" '+tag+' '+duration+' </dev/null >/dev/null 2>&1 &',
+  'nohup /bin/sh -c '+quote(WORKER)+' vetro-network-monitor-worker "$D" '+tag+' '+duration+' '+quote(AWK)+' </dev/null >"$D/worker.err" 2>&1 &',
   'echo $! > "$D/pid"',
   'sleep 1',
-  'active || { echo "Capture did not stay running; inspect status" >&2; exit 1; }'
+  'active || { echo "Capture did not stay running; inspect worker.err and capture.err" >&2; exit 1; }'
  ].join('\n');
 }
-function clearScript(tag){return PRE+'\nset -e\nmatch_session '+id(tag)+'\nif active; then echo "Stop recording first" >&2; exit 1; fi\nrm -f "$D/id" "$D/state" "$D/pid" "$D/started" "$D/ended" "$D/duration" "$D/addresses" "$D/rows.tsv" "$D/markers" "$D/stats" "$D/limit" "$D/stop" "$D/capture.err" "$D/aggregate.awk" "$D/worker.sh" "$D/fifo"\nrmdir "$D"';}
+function clearScript(tag){return PRE+'\nset -e\nmatch_session '+id(tag)+'\nif active; then echo "Stop recording first" >&2; exit 1; fi\nrm -f "$D/id" "$D/state" "$D/pid" "$D/started" "$D/ended" "$D/duration" "$D/addresses" "$D/rows.tsv" "$D/markers" "$D/stats" "$D/limit" "$D/stop" "$D/capture.err" "$D/worker.err" "$D/aggregate.awk" "$D/worker.sh" "$D/fifo"\nrmdir "$D"';}
 function stopScript(tag){return PRE+'\nset -e\nmatch_session '+id(tag)+'\nif active; then : > "$D/stop"; fi';}
 function markScript(tag,label){if(MARKS.indexOf(label)<0)throw Error('Invalid marker');return PRE+'\nset -e\nmatch_session '+id(tag)+'\nactive || { echo "Recording inactive" >&2; exit 1; }\nif [ -f "$D/markers" ] && [ "$(wc -l < "$D/markers")" -ge 200 ]; then echo "Marker limit reached" >&2; exit 1; fi\nprintf "%s\\t%s\\n" "$(date +%s)" '+label+' >> "$D/markers"';}
 function pageScript(tag,offset,count){

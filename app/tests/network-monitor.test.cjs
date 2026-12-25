@@ -15,6 +15,8 @@ const sample=[
 fs.writeFileSync(path.join(bin,'ip'),'#!/bin/sh\necho "1: eth0 inet 192.0.2.10/24 scope global eth0"\necho "1: eth0 inet6 2001:db8::10/64 scope global"\n',{mode:0o700});
 fs.writeFileSync(path.join(bin,'tcpdump'),'#!/usr/bin/env python3\nimport sys,time\nif "-d" in sys.argv: sys.exit(0)\nfor line in '+JSON.stringify(sample)+': print(line,flush=True)\nwhile True: time.sleep(1)\n',{mode:0o700});
 const env={...process.env,PATH:bin+':'+process.env.PATH};
+assert.match(n.startScript("1234567890abcdef12345678",30),/nohup \/bin\/sh -c /);
+assert.doesNotMatch(n.WORKER,/-f aggregate\.awk/);
 const tag='1234567890abcdef12345678';
 for(const s of [n.startScript(tag,30),n.clearScript(tag),n.stopScript(tag),n.pageScript(tag,0,250),n.WORKER]){
  const t=cp.spawnSync('sh',['-n'],{input:s,encoding:'utf8'});assert.equal(t.status,0,t.stderr);
@@ -39,6 +41,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
  assert((await m.action({action:'probe'})).ok);
  await assert.rejects(m.action({action:'start',duration:30}));
  const started=await m.action({action:'start',confirmed:true,duration:30});assert(started.active);assert.equal(started.state,'running');
+ assert(!fs.existsSync(path.join(base,'session','worker.sh')));assert(!fs.existsSync(path.join(base,'session','aggregate.awk')));
  await assert.rejects(m.action({action:'start',confirmed:true,duration:30}));
  await assert.rejects(m.action({action:'clear',confirmed:true,id:started.id}));
  await m.action({action:'mark',id:started.id,label:'art'});
