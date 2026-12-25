@@ -190,7 +190,7 @@ var STATUS=PRE+'\n'+[
  'if [ ! -d "$D" ]; then echo state=idle; exit 0; fi',
  'echo "id=$(cat "$D/id" 2>/dev/null)"',
  's=$(cat "$D/state" 2>/dev/null || echo interrupted)',
- 'if active; then echo active=1; else echo active=0; case "$s" in running|starting) s=interrupted;; esac; fi',
+ 'if active; then echo active=1; else echo active=0; s=$(cat "$D/state" 2>/dev/null || echo interrupted); case "$s" in running|starting) s=interrupted;; esac; fi',
  'echo "state=$s"',
  'for f in started ended duration; do [ ! -f "$D/$f" ] || printf "%s=%s\\n" "$f" "$(cat "$D/$f")"; done',
  'if [ -f "$D/rows.tsv" ]; then echo "rows=$(wc -l < "$D/rows.tsv")"; else echo rows=0; fi',

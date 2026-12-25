@@ -21,3 +21,5 @@ Mock tcpdump, synthetic IPv4/IPv6 packet summaries, parser bounds, detached work
 ## Preview Fix 1: detached startup on Samsung firmware
 
 On affected firmware the first preview failed before capture began: the executable-file signature check rejected the generated shell script, although running an inline shell command through nohup worked. The detached worker now uses `nohup /bin/sh -c` with a quoted static program and a separate inline AWK argument. No generated executable files, no signature-policy changes, and no firewall changes. Process identity is checked against the worker marker and session ID; legacy worker identities remain recognized. The old interrupted recording may be cleared explicitly; its files are still supported by cleanup. Local startup errors are written to worker.err. Regression checks use a simulated capture with quotes and multiline programs and verify no script files are generated. Device verification is still required.
+
+Status re-reads final state after the worker exits, avoiding a stale running state during stop completion.

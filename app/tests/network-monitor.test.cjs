@@ -48,7 +48,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
  await m.action({action:'stop',id:started.id});
  let d;
  for(let i=0;i<15;i++){await pause(400);d=await m.status();if(!d.active)break;}
- assert(!d.active);assert.equal(d.state,'stopped');assert.equal(d.rows,4);assert.equal(d.markers[0].label,'art');assert(d.stats.unparsed>=1);
+ assert(!d.active);assert.equal(d.state,'stopped',JSON.stringify({d,workerErr:fs.readFileSync(path.join(base,'session','worker.err'),'utf8'),captureErr:fs.readFileSync(path.join(base,'session','capture.err'),'utf8'),diskState:fs.readFileSync(path.join(base,'session','state'),'utf8')}));assert.equal(d.rows,4);assert.equal(d.markers[0].label,'art');assert(d.stats.unparsed>=1);
  const result=await m.action({action:'page',id:d.id,offset:0,count:250});assert.equal(result.rows.length,4);
  assert(!fs.readFileSync(path.join(base,'session','rows.tsv'),'utf8').includes('PRIVATE-PAYLOAD'));
  assert.equal((await m.action({action:'clear',id:d.id,confirmed:true})).state,'idle');
