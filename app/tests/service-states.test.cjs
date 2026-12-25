@@ -176,7 +176,7 @@ const tick = ms => new Promise(r => setTimeout(r, ms || 0));
     const timers = [];
     const service = load(root, {dependencies: {
       fs: {readFileSync: () => '', writeFileSync() {}},
-      './local-dns.js': {Filter: function () { this.restore = () => { restores++; return Promise.resolve({enabled: true, applied: true}); }; this.status = () => Promise.resolve({}); }},
+      './local-dns.js': {Filter: function () { this.restore = () => { restores++; return Promise.resolve({enabled: true, applied: true}); }; this.status = () => Promise.resolve({}); }, dnsGuard: {Guard: function () { this.busy = false; this.restore = () => Promise.resolve({enabled: false, state: 'off'}); this.status = () => Promise.resolve({enabled: false, state: 'off'}); }}},
       './platform.js': {start() {}, status: () => ({agent: {connected}}), execute: () => Promise.resolve({exit_code: 0, stdout: ''})}
     }, setInterval: fn => { timers.push(fn); return {unref() {}}; }});
     for (let i = 0; i < 40; i++) timers.forEach(fn => fn());   // 40 rounds of 5 s: more than three minutes without the agent
