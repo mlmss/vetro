@@ -63,7 +63,7 @@ var ServiceMetadata = require('./service-metadata.js');
 var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
-var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
+var dnsGuard = new (require('./local-dns.js').dnsGuard.Guard)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var artWakeModule=require('./art-wake.js');
 var artWake = new artWakeModule.Recovery({execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-art-wake-continuous.json',
