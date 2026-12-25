@@ -64,6 +64,7 @@ var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var dnsGuard = new (require('./local-dns.js').dnsGuard.Guard)(agentExecute);
+var networkMonitor = new (require('./local-dns.js').networkMonitor.Monitor)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var artWakeModule=require('./art-wake.js');
 var artWake = new artWakeModule.Recovery({execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-art-wake-continuous.json',
@@ -1782,6 +1783,9 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/network-monitor') return readJsonBody(req,res,function(p){
+            networkMonitor.action(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
         if (url === '/dns-guard') return readJsonBody(req,res,function(p){
             if(!p||typeof p.enabled!=='boolean'||(p.enabled&&p.confirmed!==true))return serveJson(res,{error:'Explicit confirmation required to enable DNS guard'},400);
             dnsGuard.apply(p.enabled,p.resolver).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
@@ -1852,6 +1856,7 @@ var server = http.createServer(function (req, res) {
         if (url === '/remap/run') return handleRemapRun(req, res);
         return serveJson(res, { error: 'POST not supported here' }, 405);
     }
+    if (url === '/network-monitor') return networkMonitor.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dns-guard') return dnsGuard.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dns') return dnsFilter.status().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/dock/icon') return plugins.dispatch('launcher', req, res, 'icon', serveJson);

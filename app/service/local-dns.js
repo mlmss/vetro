@@ -154,3 +154,119 @@ Guard.prototype.restore=function(){
 };
 return {Guard:Guard,validate:validate,statusScript:statusScript,applyScript:applyScript,disableScript:disableScript};
 }());
+
+// Passive bounded Network Monitor, independent of both DNS filters.
+// Kept in the DNS service to avoid adding a file to old updater command lists.
+module.exports.networkMonitor=(function(){
+'use strict';
+var net=require('net'),crypto=require('crypto');
+var AWK="# Only numeric IP, port, direction, protocol, timestamps and counts are emitted.\n# Never write the input line or any application data.\nBEGIN {\n  OFS=\"\\t\"; n=split(addresses,a,\" \"); for(i=1;i<=n;i++) local[tolower(a[i])]=1;\n  bucket=-1; packets=0; invalid=0; overflow=0; rows=0; capped=0;\n}\nfunction stat() {\n  print packets,invalid,overflow,rows > stats; close(stats);\n}\nfunction flush( k,v) {\n  for(k in hits) {\n    if(rows>=maxrows){capped=1;break}\n    split(k,v,SUBSEP);\n    print bucket, v[1],v[2],v[3],v[4],first[k],last[k],hits[k],sizes[k];\n    rows++;\n  }\n  fflush(); stat();\n  for(k in hits){delete hits[k];delete sizes[k];delete first[k];delete last[k]}\n  groups=0;\n  if(capped){print \"row-limit\" > limit;close(limit)}\n}\nfunction endpoint(s, p) {\n  p=s; sub(/^.*\\./,\"\",p);\n  if(p !~ /^[0-9]+$/ || p+0>65535 || p+0<0)return \"\";\n  sub(/\\.[0-9]+$/,\"\",s);\n  if(length(s)>45 || s !~ /^[0-9A-Fa-f:.]+$/ || s !~ /[.:]/)return \"\";\n  eport=p+0;return tolower(s);\n}\n{\n  if($1 !~ /^[0-9]+(\\.[0-9]+)?$/){invalid++;next}\n  i=2;while(i<=NF && $i!=\"IP\" && $i!=\"IP6\")i++;\n  if(i+4>NF || $(i+2)!=\">\"){invalid++;next}\n  src=endpoint($(i+1));sp=eport;\n  target=$(i+3);sub(/:$/,\"\",target);\n  dst=endpoint(target);dp=eport;\n  if(src==\"\" || dst==\"\"){invalid++;next}\n  if((src in local) && !(dst in local)){dir=\"out\";peer=dst;port=dp}\n  else if((dst in local) && !(src in local)){dir=\"in\";peer=src;port=sp}\n  else next;\n  proto=tolower($(i+4));sub(/,$/,\"\",proto);\n  if(proto!=\"tcp\" && proto!=\"udp\"){invalid++;next}\n  size=0;\n  if(proto==\"tcp\" && $(i+5) ~ /^[0-9]+$/)size=$(i+5)+0;\n  else if(proto==\"udp\" && $(i+5)==\"length\" && $(i+6) ~ /^[0-9]+$/)size=$(i+6)+0;\n  if(size>65535)size=0;\n  t=int($1); b=int(t/300)*300;\n  if(bucket!=-1 && b!=bucket){flush();if(capped)exit}\n  bucket=b;packets++;\n  k=dir SUBSEP proto SUBSEP peer SUBSEP port;\n  if(!(k in hits)){\n    if(groups>=maxgroups){overflow++;next}\n    groups++;first[k]=t;hits[k]=0;sizes[k]=0;\n  }\n  hits[k]++;sizes[k]+=size;last[k]=t;\n}\nEND {if(!capped && bucket!=-1)flush();else stat()}\n";
+var WORKER="#!/bin/sh\n# Detached capture with no packet files; the FIFO passes text to the bounded parser.\nset -u\numask 077\nD=\"$1\"; id=\"$2\"; duration=\"$3\"\ncd \"$D\" || exit 1\ncap=\"\"; parser=\"\"; stopped=0\nfinish(){\n  trap - TERM INT HUP EXIT\n  if [ -n \"$cap\" ]; then kill -TERM \"$cap\" 2>/dev/null || :; wait \"$cap\" 2>/dev/null || :; fi\n  if [ -n \"$parser\" ]; then wait \"$parser\" 2>/dev/null || :; fi\n  rm -f fifo\n  date +%s > ended\n  if [ -f limit ]; then echo limit > state\n  elif [ \"$stopped\" = 1 ]; then echo stopped > state\n  elif [ \"$stopped\" = 2 ]; then echo complete > state\n  else echo interrupted > state; fi\n}\ntrap 'stopped=1; exit 0' TERM INT HUP\ntrap finish EXIT\naddresses=$(cat addresses) || exit 1\nmkfifo fifo || exit 1\nawk -v addresses=\"$addresses\" -v stats=stats -v limit=limit -v maxrows=30000 -v maxgroups=2048 -f aggregate.awk < fifo > rows.tsv &\nparser=$!\ntcpdump -i any -p -nn -q -tt -l -s 96 'tcp or udp' > fifo 2> capture.err &\ncap=$!\necho running > state\n# Bound by monotonic uptime, not the TV's wall clock or browser lifetime.\nstart=$(awk '{print int($1)}' /proc/uptime)\nwhile kill -0 \"$cap\" 2>/dev/null && kill -0 \"$parser\" 2>/dev/null; do\n  [ ! -f stop ] || { stopped=1; break; }\n  now=$(awk '{print int($1)}' /proc/uptime)\n  if [ \"$((now-start))\" -ge \"$duration\" ]; then stopped=2; break; fi\n  # The diagnostic sidecar is capped independently.\n  [ \"$(wc -c < capture.err)\" -le 16384 ] || break\n  sleep 2\ndone\nexit 0\n";
+var BASE='/home/owner/share/vetro/network-monitor';
+var DURATIONS=[30,300,3600,86400,172800,259200];
+var MARKS=['art','art-sleep','kodi','standby','startup','app','other'];
+var PRE=[
+ 'umask 077',
+ 'B='+BASE+'; D="$B/session"',
+ '[ ! -L "$B" ] && [ ! -L "$D" ] || { echo "Monitor path is a symlink" >&2; exit 1; }',
+ 'active(){',
+ '  [ -f "$D/id" ] && [ -f "$D/pid" ] || return 1',
+ '  pid=$(cat "$D/pid"); tag=$(cat "$D/id")',
+ '  case "$pid" in ""|*[!0-9]*) return 1;; esac',
+ '  case "$tag" in ""|*[!0-9a-f]*) return 1;; esac',
+ '  [ -r /proc/"$pid"/cmdline ] || return 1',
+ '  tr "\\000" "\\n" </proc/"$pid"/cmdline | grep -Fx "$D/worker.sh" >/dev/null &&',
+ '  tr "\\000" "\\n" </proc/"$pid"/cmdline | grep -Fx "$tag" >/dev/null',
+ '}',
+ 'match_session(){ [ -f "$D/id" ] && [ "$(cat "$D/id")" = "$1" ] || { echo "Recording changed or absent" >&2; exit 1; }; }'
+].join('\n');
+var PROBE=[
+ 'for t in tcpdump ip awk nohup mkfifo tr; do command -v "$t" >/dev/null || { echo "Missing tool: $t" >&2; exit 1; }; done',
+ 'tcpdump -i any -d "tcp or udp" >/dev/null 2>&1 || { echo "Cannot compile tcpdump filter on any interface" >&2; exit 1; }',
+ 'awk \'BEGIN {fflush()}\' || exit 1',
+ 'ip -o addr show >/dev/null || exit 1'
+].join('\n');
+var STATUS=PRE+'\n'+[
+ 'if [ ! -d "$D" ]; then echo state=idle; exit 0; fi',
+ 'echo "id=$(cat "$D/id" 2>/dev/null)"',
+ 's=$(cat "$D/state" 2>/dev/null || echo interrupted)',
+ 'if active; then echo active=1; else echo active=0; case "$s" in running|starting) s=interrupted;; esac; fi',
+ 'echo "state=$s"',
+ 'for f in started ended duration; do [ ! -f "$D/$f" ] || printf "%s=%s\\n" "$f" "$(cat "$D/$f")"; done',
+ 'if [ -f "$D/rows.tsv" ]; then echo "rows=$(wc -l < "$D/rows.tsv")"; else echo rows=0; fi',
+ '[ ! -f "$D/stats" ] || printf "stats=%s\\n" "$(cat "$D/stats")"',
+ '[ ! -f "$D/addresses" ] || printf "addresses=%s\\n" "$(cat "$D/addresses")"',
+ 'if [ -f "$D/capture.err" ]; then awk \'/packets dropped by kernel/ {print "kernelDrops=" $1}\' "$D/capture.err" | tail -n 1; fi',
+ '[ ! -f "$D/markers" ] || sed "s/^/marker=/" "$D/markers"',
+ 'exit 0'
+].join('\n');
+function wrap(script){return 'echo '+Buffer.from("nsenter -t 1 -m -n -- /bin/sh <<'VETRO_NET_MONITOR'\n"+script+"\nVETRO_NET_MONITOR\n").toString('base64')+' | base64 -d | sh';}
+function id(v){if(typeof v!=='string'||!/^[a-f0-9]{24}$/.test(v))throw Error('Recording ID required');return v;}
+function startScript(tag,duration){
+ if(DURATIONS.indexOf(duration)<0)throw Error('Invalid recording duration');
+ return PRE+'\nset -e\n'+PROBE+'\n'+[
+  '[ ! -e "$D" ] || { echo "Export and clear the previous recording first" >&2; exit 1; }',
+  'mkdir -p "$B"; chmod 700 "$B"; mkdir "$D"; chmod 700 "$D"',
+  'printf "%s\\n" '+id(tag)+' > "$D/id"',
+  'printf "%s\\n" '+duration+' > "$D/duration"',
+  'date +%s > "$D/started"',
+  'echo starting > "$D/state"',
+  'ip -o addr show | awk \'$3=="inet" || $3=="inet6" {sub(/\\/.*/,"",$4); if($4!="127.0.0.1" && $4!="::1") printf "%s ",$4} END {print ""}\' > "$D/addresses"',
+  '[ -n "$(tr -d " \\n" < "$D/addresses")" ] || { echo "No non-loopback local IP" >&2; exit 1; }',
+  'cat > "$D/aggregate.awk" <<\'VETRO_NET_AWK\'\n'+AWK+'\nVETRO_NET_AWK',
+  'cat > "$D/worker.sh" <<\'VETRO_NET_WORKER\'\n'+WORKER+'\nVETRO_NET_WORKER',
+  'nohup /bin/sh "$D/worker.sh" "$D" '+tag+' '+duration+' </dev/null >/dev/null 2>&1 &',
+  'echo $! > "$D/pid"',
+  'sleep 1',
+  'active || { echo "Capture did not stay running; inspect status" >&2; exit 1; }'
+ ].join('\n');
+}
+function clearScript(tag){return PRE+'\nset -e\nmatch_session '+id(tag)+'\nif active; then echo "Stop recording first" >&2; exit 1; fi\nrm -f "$D/id" "$D/state" "$D/pid" "$D/started" "$D/ended" "$D/duration" "$D/addresses" "$D/rows.tsv" "$D/markers" "$D/stats" "$D/limit" "$D/stop" "$D/capture.err" "$D/aggregate.awk" "$D/worker.sh" "$D/fifo"\nrmdir "$D"';}
+function stopScript(tag){return PRE+'\nset -e\nmatch_session '+id(tag)+'\nif active; then : > "$D/stop"; fi';}
+function markScript(tag,label){if(MARKS.indexOf(label)<0)throw Error('Invalid marker');return PRE+'\nset -e\nmatch_session '+id(tag)+'\nactive || { echo "Recording inactive" >&2; exit 1; }\nif [ -f "$D/markers" ] && [ "$(wc -l < "$D/markers")" -ge 200 ]; then echo "Marker limit reached" >&2; exit 1; fi\nprintf "%s\\t%s\\n" "$(date +%s)" '+label+' >> "$D/markers"';}
+function pageScript(tag,offset,count){
+ if(!Number.isInteger(offset)||offset<0||offset>30000||!Number.isInteger(count)||count<1||count>250)throw Error('Invalid page');
+ return PRE+'\nset -e\nmatch_session '+id(tag)+'\nif [ -f "$D/rows.tsv" ]; then sed -n "'+(offset+1)+','+(offset+count)+'p" "$D/rows.tsv"; fi';
+}
+function num(v){var n=Number(v);return v!==undefined&&v!==''&&Number.isFinite(n)&&n>=0?n:null;}
+function status(text){
+ var d={state:'unknown',active:false,id:null,rows:0,markers:[],addresses:[],scope:'Initial network namespace; TCP/UDP summaries; 5-minute buckets. Byte counts are approximate payload lengths.'};
+ String(text).split('\n').forEach(function(line){
+  var at=line.indexOf('=');if(at<0)return;var k=line.slice(0,at),v=line.slice(at+1).trim();
+  if(k==='state'&&['idle','starting','running','stopped','complete','interrupted','limit'].indexOf(v)>=0)d.state=v;
+  else if(k==='id'&&/^[a-f0-9]{24}$/.test(v))d.id=v;
+  else if(k==='active')d.active=v==='1';
+  else if(['started','ended','duration','rows','kernelDrops'].indexOf(k)>=0)d[k]=num(v);
+  else if(k==='stats'){var s=v.split(/\s+/).map(num);if(s.length===4)d.stats={packets:s[0],unparsed:s[1],overflow:s[2],rows:s[3]};}
+  else if(k==='addresses')d.addresses=v.split(/\s+/).filter(function(a){return !!net.isIP(a);});
+  else if(k==='marker'){var m=v.split('\t');if(m.length===2&&num(m[0])!==null&&MARKS.indexOf(m[1])>=0)d.markers.push({ts:num(m[0]),label:m[1]});}
+ });
+ if(d.state==='unknown'||d.state!=='idle'&&!d.id||!Number.isInteger(d.rows)||d.rows<0||d.rows>30000)throw Error('Network monitor state unreadable');
+ return d;
+}
+function row(line){
+ var a=line.split('\t');if(a.length!==9||['out','in'].indexOf(a[1])<0||['tcp','udp'].indexOf(a[2])<0||!net.isIP(a[3]))return null;
+ var values=[a[0],a[4],a[5],a[6],a[7],a[8]].map(num);
+ if(values.some(function(n){return n===null||!Number.isInteger(n);})||values[1]>65535)return null;
+ return {bucket:values[0],direction:a[1],protocol:a[2],peer:a[3],port:values[1],first:values[2],last:values[3],packets:values[4],payloadBytes:values[5]};
+}
+function Monitor(execute){this.execute=execute;this.busy=false;}
+Monitor.prototype.run=function(s){return this.execute(wrap(s),15000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error(String(r&&(r.stderr||r.stdout)||'Network monitor command failed').trim().slice(0,300));return String(r.stdout||'');});};
+Monitor.prototype.status=function(){return this.run(STATUS).then(status);};
+Monitor.prototype.action=function(p){
+ var self=this;if(!p||typeof p.action!=='string')return Promise.reject(Error('Expected monitor action'));
+ if(this.busy)return Promise.reject(Error('Network monitor change in progress'));
+ var script;
+ try{
+  if(p.action==='probe')return this.run('set -e\n'+PROBE+'\nif command -v conntrack >/dev/null; then echo conntrack=available; else echo conntrack=unavailable; fi').then(function(s){return {ok:true,conntrack:s.trim().split('\n').pop()==='conntrack=available'};});
+  if(p.action==='page')return this.run(pageScript(p.id,p.offset,p.count)).then(function(s){var lines=s.trim()?s.trim().split('\n'):[],rows=lines.map(row);if(rows.some(function(r){return !r;}))throw Error('Invalid recording row');return {id:p.id,offset:p.offset,rows:rows};});
+  if(p.action==='start'&&p.confirmed===true)script=startScript(crypto.randomBytes(12).toString('hex'),p.duration);
+  else if(p.action==='stop')script=stopScript(p.id);
+  else if(p.action==='clear'&&p.confirmed===true)script=clearScript(p.id);
+  else if(p.action==='mark')script=markScript(p.id,p.label);
+  else throw Error('Invalid or unconfirmed monitor action');
+ }catch(e){return Promise.reject(e);}
+ this.busy=true;return this.run(script).then(function(){return self.status();}).finally(function(){self.busy=false;});
+};
+return {Monitor:Monitor,AWK:AWK,WORKER:WORKER,startScript:startScript,clearScript:clearScript,pageScript:pageScript,stopScript:stopScript,row:row,status:status};
+}());
