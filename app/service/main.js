@@ -63,6 +63,7 @@ var ServiceMetadata = require('./service-metadata.js');
 var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
+var dnsGuard = new (require('./dns-guard.js').Guard)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var artWakeModule=require('./art-wake.js');
 var artWake = new artWakeModule.Recovery({execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-art-wake-continuous.json',
@@ -1781,6 +1782,10 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/dns-guard') return readJsonBody(req,res,function(p){
+            if(!p||typeof p.enabled!=='boolean'||(p.enabled&&p.confirmed!==true))return serveJson(res,{error:'Explicit confirmation required to enable DNS guard'},400);
+            dnsGuard.apply(p.enabled,p.resolver).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
+        });
         if (url === '/cec-repair') return readJsonBody(req,res,function(p){
             if(!p||typeof p.enabled!=='boolean'||(p.fast!==undefined&&typeof p.fast!=='boolean'))return serveJson(res,{error:'Expected enabled and optional fast booleans'},400);
             try{serveJson(res,cecRepair.save(p.enabled,p.fast));}catch(e){serveJson(res,{error:e.message},503);}
@@ -1847,6 +1852,7 @@ var server = http.createServer(function (req, res) {
         if (url === '/remap/run') return handleRemapRun(req, res);
         return serveJson(res, { error: 'POST not supported here' }, 405);
     }
+    if (url === '/dns-guard') return dnsGuard.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dns') return dnsFilter.status().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/dock/icon') return plugins.dispatch('launcher', req, res, 'icon', serveJson);
     if (url === '/dock') return plugins.dispatch('launcher', req, res, 'status', serveJson);
@@ -2134,6 +2140,15 @@ var perfTimer=setInterval(function(){perfMode.tick();},perfModule.TICK_MS);if(pe
 // A TV where the filter was never switched on has no filter folder (Filter.neverUsed: only a missing folder counts, not one the
 // service cannot look into): its status read (a root command of about ten processes) is skipped at every boot.
 var dnsRestoreAttempts=0;var dnsRestoreTimer=setInterval(function(){if(++dnsRestoreAttempts>BOOT_RETRIES){clearInterval(dnsRestoreTimer);return}if(typeof dnsFilter.neverUsed==='function'&&dnsFilter.neverUsed()){clearInterval(dnsRestoreTimer);return}if(platform.status().agent.connected&&dock.bootSettled()){dnsFilter.restore().then(function(s){if(!s.enabled||s.applied)clearInterval(dnsRestoreTimer)}).catch(function(){})}},5000);if(dnsRestoreTimer.unref)dnsRestoreTimer.unref();
+
+// Only restore a previously enabled DNS Guard, once the owner and root agent are ready.
+// Do not modify partial/conflicting chains automatically: the dashboard exposes them.
+var dnsGuardBootAttempts=0;var dnsGuardBootTimer=setInterval(function(){
+    if(++dnsGuardBootAttempts>BOOT_RETRIES){clearInterval(dnsGuardBootTimer);return;}
+    if(!serviceOwner||!platform.status().agent.connected||!dock.bootSettled()||queuedCommands!==0||dnsGuard.busy)return;
+    clearInterval(dnsGuardBootTimer);
+    dnsGuard.restore().catch(function(){console.log('VETRO DNS guard restore failed; check firewall state in dashboard');});
+},5000);if(dnsGuardBootTimer.unref)dnsGuardBootTimer.unref();
 
 // The update lock does not wait for the launcher: the SWU timer and the background updater can start before it.
 var lockBootAttempts=0;var lockBootTimer=setInterval(function(){if(++lockBootAttempts>BOOT_RETRIES){clearInterval(lockBootTimer);return}if(platform.status().agent.connected){clearInterval(lockBootTimer);wins.bootLock().catch(function(){})}},5000);if(lockBootTimer.unref)lockBootTimer.unref();
