@@ -65,7 +65,7 @@ var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var artWakeModule=require('./art-wake.js');
-var artWake = new artWakeModule.Recovery({execute:agentExecute,
+var artWake = new artWakeModule.Recovery({execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-art-wake-continuous.json',
     inventory:function(){return physical.inventory().then(selectableRemotes);},
     rootConnected:function(){return platform.status().agent.connected;},
     permitted:function(){return serviceOwner&&inputLifecycleActive&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
@@ -1469,7 +1469,7 @@ function stopHelpers(){extraInputs.forEach(function(b){b.stop();});extraInputs=[
 function pauseInputFault(message){inputError=message;inputFaultUntil=Date.now()+INPUT_FAULT_PAUSE_MS;stopHelpers();}
 var inputLifecycleActive=true, inputGeneration=0;
 function startInputLifecycle(){inputLifecycleActive=true;}
-function stopInputLifecycle(){inputLifecycleActive=false;artWake.stop('Input lifecycle stopped');stopInput('lifecycle');if(keyObserver)keyObserver.stop();}
+function stopInputLifecycle(){inputLifecycleActive=false;artWake.stop('Input lifecycle stopped',true);stopInput('lifecycle');if(keyObserver)keyObserver.stop();}
 if(typeof module!=='undefined'){
     module.exports.onStart=startInputLifecycle;module.exports.onRequest=startInputLifecycle;
     module.exports.onStop=stopInputLifecycle;module.exports.onExit=stopInputLifecycle;
@@ -1643,7 +1643,7 @@ function handleInput(req,res){
     if(req.method==='GET')return physical.inventory().then(function(list){serveJson(res,{devices:list,status:inputSnapshot(),error:inputError});}).catch(function(e){serveJson(res,{devices:[],status:inputSnapshot(),error:e.message});});
     readJsonBody(req,res,function(p){
         if(!inputLifecycleActive)return serveJson(res,{error:'Service input is stopped'},503);
-        if(artWake.enabled)artWake.stop('Remote settings changed; wake trial stopped');
+        if(artWake.enabled||artWake.saved)artWake.stop('Remote settings changed; wake recovery stopped');
         var tokens=inputTokens();
         inputError=null;inputFaultUntil=0;
         if(p.mode==='off'){try{saveInputPreference({enabled:false});}catch(e){return serveJson(res,{ok:false,error:e.message},503);}inputPaused=false;stopInput('request');return serveJson(res,{ok:true,persisted:true,status:inputSnapshot()});}
@@ -1787,9 +1787,9 @@ var server = http.createServer(function (req, res) {
         });
         if (url === '/art-wake') return readJsonBody(req,res,function(p){
             if(p&&p.action==='stop'){artWake.stop();return serveJson(res,artWake.status());}
-            if(p&&p.action==='night-disable'){artWake.night.stop('Night mode disabled');return serveJson(res,artWake.status());}
+            if(p&&p.action==='night-disable'){try{return serveJson(res,artWake.disableNight());}catch(e){return serveJson(res,{error:e.message},503);}}
             if(!p||p.action!=='start'||p.confirmed!==true||liveSensorProbe.busy)return serveJson(res,{error:'Stop sensor diagnostics and explicitly confirm a wake trial'},409);
-            artWake.start(p.threshold,p.dry,p.daily,p.night).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+            artWake.start(p.threshold,p.dry,p.daily,p.night,p.continuous).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/live-sensors') return readJsonBody(req,res,function(p){
             if(artWake.enabled)return serveJson(res,{error:'Stop Art wake recovery before sensor diagnostics'},409);
@@ -1971,7 +1971,7 @@ if(typeof platform.onAgent==='function')platform.onAgent(function(up){
 // platform.start() and plugins.start() run in becomeOwner(), once this copy owns the port.
 // The launcher is started again after a boot or a crash while its switch is on: that supervision is the launcher plugin's (plugin-launcher.js).
 // Retry after boot and helper disconnects, including late adapter availability.
-var inputRestoreTimer=setInterval(function(){restoreInput();restoreKeyEvents();},5000);if(inputRestoreTimer.unref)inputRestoreTimer.unref();
+var inputRestoreTimer=setInterval(function(){restoreInput();restoreKeyEvents();if(!liveSensorProbe.busy)artWake.resumeSaved();},5000);if(inputRestoreTimer.unref)inputRestoreTimer.unref();
 
 // MQTT bridge: publishes telemetry + Home Assistant discovery when a broker
 // is configured (persistent owner config, /tmp fallback). No-op without config.
@@ -2085,7 +2085,7 @@ var shuttingDown = false;
     process.on(sig, function () {
         if (shuttingDown) return;
         shuttingDown = true;
-        artWake.stop('Service stopped');
+        artWake.stop('Service stopped',true);
         cecRepair.stop();
         localArt.stop();
         stopInputLifecycle();
