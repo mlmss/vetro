@@ -85,6 +85,7 @@ var localArt=new (require('./local-art.js').Controller)({
     file:'/opt/usr/home/owner/share/vetro-local-art-v078.json',
     legacyFile:'/opt/usr/home/owner/share/vetro-local-art.json',
     readNative:readPhotoNative,
+    msfExecute:agentExecute,
     readMonitor:function(guard){
         if(artWake.enabled&&!localArt.busy){
             var v=artWake.latestNative;

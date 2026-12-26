@@ -142,12 +142,64 @@ function nativeState(text){
     }
     return v[POWER]==='1'&&v[FRONT]!=='org.tizen.art-app'?'other':'unknown';
 }
+// An MSF restart can leave an older Art app alive but unregistered.
+// Only the exact native, awake HDMI 1 state can authorize a graceful termination.
+var MSF_PROBE=[
+    'proc_start(){ sed "s/^.*) //" /proc/"$1"/stat 2>/dev/null | awk \'{print $20}\'; }',
+    'get_msf(){',
+    '  msf_info=$(systemctl show msf-server.service -p MainPID -p NRestarts) || return 1',
+    '  msf_pid=$(printf "%s\\n" "$msf_info" | awk -F= \'$1=="MainPID"{print $2}\')',
+    '  restarts=$(printf "%s\\n" "$msf_info" | awk -F= \'$1=="NRestarts"{print $2}\')',
+    '  case "$msf_pid" in ""|0|*[!0-9]*) return 1;; esac',
+    '  case "$restarts" in ""|*[!0-9]*) return 1;; esac',
+    '  [ "$(cat /proc/"$msf_pid"/comm 2>/dev/null)" = "msf-server" ] || return 1',
+    '  msf_start=$(proc_start "$msf_pid")',
+    '  case "$msf_start" in ""|*[!0-9]*) return 1;; esac',
+    '  msf="$msf_pid:$msf_start"',
+    '  art_pid=$(ps -eo pid,comm | awk \'$2=="DN_izen.art-app" {print $1}\')',
+    '  art=none',
+    '  case "$art_pid" in ""|0|*[!0-9]*) return 0;; esac',
+    '  [ "$(cat /proc/"$art_pid"/comm 2>/dev/null)" = "DN_izen.art-app" ] || return 0',
+    '  art_start=$(proc_start "$art_pid")',
+    '  case "$art_start" in ""|*[!0-9]*) return 0;; esac',
+    '  art="$art_pid:$art_start"',
+    '}',
+    'is_kodi(){',
+    '  [ "$(buxton2ctl get memory memory/appfw/current_fullscreen_appid 2>/dev/null)" = "[memory] memory/appfw/current_fullscreen_appid = String: org.tizen.tv-viewer" ] &&',
+    '  [ "$(buxton2ctl get memory memory/system/source_type 2>/dev/null)" = "[memory] memory/system/source_type = Int32: 13" ] &&',
+    '  [ "$(buxton2ctl get memory memory/tvs/sourcetype 2>/dev/null)" = "[memory] memory/tvs/sourcetype = String: SOURCE_TYPE_HDMI1" ] &&',
+    '  [ "$(buxton2ctl get memory memory/pm/state 2>/dev/null)" = "[memory] memory/pm/state = Int32: 1" ]',
+    '}'
+].join('\n');
+var MSF_READ=MSF_PROBE+'\nget_msf || exit 1\nboot=$(cat /proc/sys/kernel/random/boot_id) || exit 1\nprintf "BOOT=%s\\nMSF=%s\\nRESTARTS=%s\\nART=%s\\n" "$boot" "$msf" "$restarts" "$art"\nif is_kodi; then echo KODI=1; else echo KODI=0; fi\n';
+function msfInfo(r){
+    if(!r||r.exit_code!==0||r.timed_out)return null;
+    var m=/^BOOT=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\r?\nMSF=([1-9][0-9]*:[0-9]+)\r?\nRESTARTS=([0-9]+)\r?\nART=(none|[1-9][0-9]*:[0-9]+)\r?\nKODI=([01])$/.exec(String(r.stdout||'').trim());
+    if(!m)return null;
+    var restart=Number(m[3]),ms=Number(m[2].split(':')[1]),as=m[4]==='none'?null:Number(m[4].split(':')[1]);
+    if(!Number.isSafeInteger(restart)||!Number.isSafeInteger(ms)||(as!==null&&!Number.isSafeInteger(as)))return null;
+    return {boot:m[1],msf:m[2],key:m[1]+':'+m[2],restarts:restart,art:m[4],newer:as!==null&&ms>as,kodi:m[5]==='1'};
+}
+function msfTerminate(info){
+    if(!info||!/^\d+:\d+$/.test(info.msf)||!/^[-0-9a-f]{36}$/.test(info.boot)||!/^\d+:\d+$/.test(info.art))throw Error('Invalid MSF repair identity');
+    return MSF_PROBE+'\nget_msf || exit 1\n'+
+        '[ "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" = "'+info.boot+'" ] || { echo "MSF_REPAIR=guard"; exit 0; }\n'+
+        '[ "$msf" = "'+info.msf+'" ] && [ "$art" = "'+info.art+'" ] || { echo "MSF_REPAIR=guard"; exit 0; }\n'+
+        'is_kodi || { echo "MSF_REPAIR=guard"; exit 0; }\n'+
+        'app_launcher -t org.tizen.art-app || exit 1\n'+
+        'sleep 1\n'+
+        'art_status=$(app_launcher -r org.tizen.art-app 2>&1)\n'+
+        'if printf "%s\\n" "$art_status" | grep -Fx "result: not running" >/dev/null; then echo MSF_REPAIR=terminated; else echo MSF_REPAIR=uncertain; fi\n';
+}
+function missingHost(e){return /^No distinct Art host\b/.test(String(e&&e.message))&&/\bhost:(?:self|missing)(?:,|\])/.test(String(e&&e.message));}
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Controller(opts){
     opts=opts||{};var self=this;this.file=opts.file||'/opt/usr/home/owner/share/vetro-local-art.json';this.make=opts.make||function(e,c){return new Channel(e,c,{hint:self.hint,port:self.port});};
     this.readNative=opts.readNative||function(){return Promise.reject(Error('Native power status unavailable'));};this.readMonitor=opts.readMonitor||this.readNative;this.canOperate=opts.canOperate||function(){return true;};
     this.ready=opts.ready||function(){return true;};this.rootConnected=opts.rootConnected||function(){return true;};this.now=opts.now||monotonic;this.delay=opts.delay||function(ms){return new Promise(function(ok){setTimeout(ok,ms);});};
     this.saved={enabled:false,photo:''};this.note='Disabled';this.connected=false;this.active=false;this.busy=false;this.last=null;this.native='unknown';this.stable=null;this.events=[];this.gen=0;this.transition=null;this.operation=null;this.pendingEntry=null;this.lastReconcileAt=null;
+    this.msfExecute=opts.msfExecute||null;this.msfLast=null;this.msfChanged=false;this.msfFailure=false;this.msfNext=0;this.msfAttempted=null;this.msfNote="Not yet inspected";this.msfRepairs=0;this.msfAttemptFile=this.file+".msf-attempt";this.msfStoreError=false;
+    if(this.msfExecute){try{var guardKey=String(fs.readFileSync(this.msfAttemptFile,"utf8")).trim();if(!/^[-0-9a-f]{36}:[1-9][0-9]*:[0-9]+$/.test(guardKey))throw Error("Invalid repair guard");this.msfAttempted=guardKey;}catch(e){if(e.code!=="ENOENT")this.msfStoreError=true;}}
     try{this.saved=config(JSON.parse(fs.readFileSync(this.file,'utf8')));}catch(e){
         if(e.code!=='ENOENT')this.note='Saved configuration unreadable; disabled';
         else if(opts.legacyFile){try{var old=config(JSON.parse(fs.readFileSync(opts.legacyFile,'utf8')));this.saved={enabled:false,photo:old.photo};this.note='Previous photo retained; enable restoration explicitly';}catch(x){}}
@@ -156,13 +208,46 @@ function Controller(opts){
 }
 Controller.prototype.setAddress=function(hint,port){this.hint=hint;this.port=port;};
 Controller.prototype.log=function(event){this.events.push({time:new Date().toISOString(),event:event});if(this.events.length>24)this.events.shift();};
-Controller.prototype.status=function(){return {enabled:this.saved.enabled,photo:this.saved.photo,connected:this.connected,note:this.note,last:this.last,native:this.native,events:this.events.slice()};};
+Controller.prototype.status=function(){return {enabled:this.saved.enabled,photo:this.saved.photo,connected:this.connected,note:this.note,last:this.last,native:this.native,msfRecovery:{note:this.msfNote,pending:this.msfFailure,repairs:this.msfRepairs},events:this.events.slice()};};
 Controller.prototype.start=function(){this.active=true;this.schedule(0);};
-Controller.prototype.stop=function(){this.active=false;this.gen++;clearTimeout(this.timer);this.timer=null;this.transition=null;this.native='unknown';this.stable=null;this.pendingEntry=null;this.lastReconcileAt=null;this.cancel();};
+Controller.prototype.stop=function(){this.active=false;this.gen++;clearTimeout(this.timer);this.timer=null;this.transition=null;this.native='unknown';this.stable=null;this.pendingEntry=null;this.lastReconcileAt=null;this.msfFailure=false;this.msfNote="Waiting for native Art";this.cancel();};
 Controller.prototype.cancel=function(){var op=this.operation;if(op){op.cancelled=true;if(op.channel)op.channel.close();}this.connected=false;};
 Controller.prototype.schedule=function(ms){var self=this;clearTimeout(this.timer);if(!this.active||(!this.saved.enabled&&!this.busy))return;this.timer=setTimeout(function(){self.timer=null;self.tick();},ms);if(this.timer.unref)this.timer.unref();};
 Controller.prototype.save=function(p){
     var next=config(p);atomic.write(fs,this.file,JSON.stringify(next),{mode:384});this.stop();this.saved=next;this.note=next.enabled?'Waiting for native Art Mode transition':'Disabled';this.start();return this.status();
+};
+Controller.prototype.checkMsf=function(state,previous,gen){
+    var self=this;
+    if(!this.msfExecute||!this.saved.enabled||this.busy||!this.canOperate()||!this.rootConnected())return Promise.resolve();
+    if(state!=='art-awake'&&!(state==='other'&&this.msfFailure))return Promise.resolve();
+    if(this.now()<this.msfNext&&!(this.msfFailure&&state==='other'&&previous!=='other'))return Promise.resolve();
+    this.msfNext=this.now()+(this.msfFailure&&state==="other"?5000:30000);
+    function live(){return self.active&&self.gen===gen&&self.saved.enabled&&!self.busy&&self.canOperate()&&self.rootConnected();}
+    return Promise.resolve().then(function(){if(!live())return null;return self.msfExecute(MSF_READ,5000,live);}).then(function(r){
+        if(!live())return;
+        var info=msfInfo(r);
+        if(!info){self.msfNote='MSF status unavailable; no repair';return;}
+        if(self.msfLast&&self.msfLast!==info.key){self.msfChanged=true;self.log('MSF server generation changed');}
+        self.msfLast=info.key;
+        if(!self.msfFailure){self.msfNote='Watching MSF generation';return;}
+        if(!(info.newer&&(info.restarts>0||self.msfChanged))){self.msfNote='No confirmed MSF restart with an older Art app; no repair';return;}
+        if(self.msfStoreError){self.msfNote="MSF repair guard unreadable; no repair";return;}
+        if(self.msfAttempted===info.key){self.msfNote='Already attempted for this MSF generation; no retry';return;}
+        if(state!=='other'||!info.kodi){self.msfNote='MSF restart confirmed; waiting for awake HDMI 1';return;}
+        // Consume before dispatch: uncertain results cannot cause another termination.
+        try{atomic.write(fs,self.msfAttemptFile,info.key+"\n",{mode:384});}catch(e){self.msfStoreError=true;self.msfNote="MSF repair guard could not be saved; no repair";self.log(self.msfNote);return;}
+        self.msfAttempted=info.key;self.msfNote='Attempting graceful Art app termination';
+        self.log('MSF repair: confirmed HDMI 1; terminating older Art app once');
+        return self.msfExecute(msfTerminate(info),8000,live).then(function(result){
+            if(!live())return;
+            if(result&&!result.timed_out&&result.exit_code===0&&/^MSF_REPAIR=terminated$/m.test(String(result.stdout||''))){
+                self.msfRepairs++;self.msfFailure=false;self.msfChanged=false;self.msfNote='Art app terminated; waiting for native Art entry';
+                self.log('MSF repair: Art app terminated; waiting for native Art entry');
+            }else{
+                self.msfNote='MSF repair skipped or unconfirmed; no retry';self.log(self.msfNote);
+            }
+        });
+    }).catch(function(){if(live()){self.msfNote='MSF status or repair unavailable; no immediate retry';}});
 };
 Controller.prototype.tick=function(){
     var self=this,gen=this.gen;if(!this.active||(!this.saved.enabled&&!this.busy)||this.sampling)return Promise.resolve();
@@ -185,7 +270,7 @@ Controller.prototype.tick=function(){
             if(s==='art-asleep'||s==='other')self.pendingEntry=s;
             self.transition=null;if(self.busy)self.cancel();
             if(prev!==s&&self.saved.enabled)self.note=s==='art-asleep'?'Native Art standby; no Art connection':'Waiting for native Art Mode transition';
-            return;
+            return self.checkMsf(s,prev,gen);
         }
         var from=prev==='unknown'&&previousStable&&self.now()-previousStable.at<=10000?previousStable.state:prev;
         var recover=prev==='unknown'&&(self.lastReconcileAt===null||self.now()-self.lastReconcileAt>=30000);
@@ -196,7 +281,7 @@ Controller.prototype.tick=function(){
             self.log(reason==='art-asleep'?'Native Art wake detected':reason==='other'?'Native Art entry detected':'Art awake: reconciling after startup or state recovery');
             self.note='Waiting for Art display to settle';
         }
-        if(!self.transition)return;
+        if(!self.transition)return self.checkMsf(s,prev,gen);
         if(self.now()>self.transition.expires){self.transition=null;self.pendingEntry=null;self.lastReconcileAt=self.now();self.note='Art transition expired';return;}
         if(!self.busy&&self.canOperate()&&self.now()>=self.transition.due){
             self.transition=null;self.pendingEntry=null;self.lastReconcileAt=self.now();self.restore().catch(function(){});
@@ -238,8 +323,14 @@ Controller.prototype.run=function(fn){
         });
         return op.channel.wait;
     }).then(function(){
-        if(!live())throw Error('Art operation cancelled');self.connected=true;return fn(request);
-    }).then(function(d){finish();return d;},function(e){finish();throw e;});
+        if(!live())throw Error('Art operation cancelled');self.connected=true;self.msfFailure=false;self.msfChanged=false;self.msfNote='Art host available';return fn(request);
+    }).then(function(d){finish();return d;},function(e){
+        if(live()&&self.saved.enabled&&self.msfExecute&&missingHost(e)){
+            if(!self.msfFailure)self.log('Art host absent; checking for MSF restart');
+            self.msfFailure=true;self.msfNext=0;self.msfNote='Art host unavailable; checking MSF generation';
+        }
+        finish();throw e;
+    });
 };
 function current(request){return request('get_current_artwork').then(function(d){return String(d.content_id||'');});}
 function selectVerified(request,id,delay){
@@ -289,4 +380,4 @@ Controller.prototype.inspect=function(){return this.run(function(request){
     var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return r;});
 });};
 Controller.prototype.show=function(id){var self=this;if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(request){return request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return selectVerified(request,id,self.delay);});});};
-module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent};
+module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};

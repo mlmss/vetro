@@ -118,8 +118,106 @@ ch.message({event:'d2d_service_message',data:JSON.stringify({event:'get_artmode_
   assert.equal((await eventController.show('MY_F1234')).verification,'image_selected');assert.equal(queries,0);
   conflict=true;await assert.rejects(eventController.show('MY_F1234'),/not confirmed/);assert.equal(queries,2);
   conflict=false;wrong=true;await assert.rejects(eventController.show('MY_F1234'),/not confirmed/);assert.equal(queries,4);
+
+  // MSF recovery: require a specific absent-host failure, restart evidence,
+  // older Art process, native HDMI1 and one termination per server generation.
+  const {MSF_READ,msfInfo,msfTerminate,missingHost}=require('../service/local-art.js');
+  const absent='No distinct Art host [own LAN; ms.channel.connect, host:self, ms.channel.ready]';
+  assert(missingHost(Error(absent)));assert(missingHost(Error(absent.replace('self','missing'))));
+  assert(!missingHost(Error(absent.replace('self','ambiguous'))));
+  assert(!missingHost(Error('Art request timed out: get_artmode_status')));
+  const boot='00000000-1111-2222-3333-444444444444';
+  const info=(msf,art,restarts,kodi)=>({exit_code:0,stdout:'BOOT='+boot+'\nMSF='+msf+'\nRESTARTS='+restarts+'\nART='+art+'\nKODI='+(kodi?1:0)+'\n'});
+  assert.equal(msfInfo(info('21:200','22:100',1,true)).newer,true);
+  assert.equal(msfInfo(info('21:200','22:300',1,true)).newer,false);
+  assert.equal(msfInfo(info('21:200','none',1,true)).newer,false);
+  assert.equal(msfInfo(info('21:200','22:100',1,true)).kodi,true);
+  assert.equal(msfInfo({exit_code:0,stdout:'garbage'}),null);
+  const cp=require('child_process');
+  for(const cmd of [MSF_READ,msfTerminate({boot,msf:'21:200',art:'22:100'})]){
+      const syntax=cp.spawnSync('sh',['-n'],{input:cmd,encoding:'utf8'});assert.equal(syntax.status,0,syntax.stderr);
+  }
+  assert.throws(()=>msfTerminate({boot,msf:'1:2; reboot',art:'22:100'}));
+  // Exercise the actual shell guard, against fake /proc and fake native tools.
+  const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-msf-shell-')),proc=path.join(fixture,'proc'),bin=path.join(fixture,'bin'),calls=path.join(fixture,'calls');
+  try{
+    fs.mkdirSync(bin);fs.mkdirSync(path.join(proc,'sys/kernel/random'),{recursive:true});
+    fs.writeFileSync(path.join(proc,'sys/kernel/random/boot_id'),boot+'\n');
+    function procEntry(pid,name,start){
+      const f=path.join(proc,String(pid));fs.mkdirSync(f,{recursive:true});
+      fs.writeFileSync(path.join(f,'comm'),name+'\n');
+      fs.writeFileSync(path.join(f,'stat'),pid+' ('+name+') S '+Array(18).fill('0').join(' ')+' '+start+' 0 0\n');
+    }
+    procEntry(21,'msf-server',200);procEntry(22,'DN_izen.art-app',100);
+    function tool(name,body){fs.writeFileSync(path.join(bin,name),'#!/bin/sh\n'+body+'\n',{mode:0o700});}
+    tool('systemctl','printf "MainPID=21\\nNRestarts=1\\n"');
+    tool('ps','printf "PID COMMAND\\n22 DN_izen.art-app\\n"');
+    tool('buxton2ctl','case "$3" in memory/appfw/current_fullscreen_appid) echo "[memory] $3 = String: org.tizen.tv-viewer";; memory/system/source_type) echo "[memory] $3 = Int32: 13";; memory/tvs/sourcetype) echo "[memory] $3 = String: $MOCK_SOURCE";; memory/pm/state) echo "[memory] $3 = Int32: $MOCK_POWER";; esac');
+    tool('app_launcher','if [ "$1" = -t ]; then echo "$2" >> "$MOCK_CALLS"; else echo "result: not running"; exit 1; fi');
+    tool('sleep',':');
+    function shell(cmd,source='SOURCE_TYPE_HDMI1',power='1'){
+      return cp.spawnSync('sh',['-c',cmd.replace(/\/proc\//g,proc+'/')],{encoding:'utf8',env:{...process.env,PATH:bin+':'+process.env.PATH,MOCK_SOURCE:source,MOCK_POWER:power,MOCK_CALLS:calls}});
+    }
+    const result=shell(MSF_READ);assert.equal(result.status,0,result.stderr);
+    const parsed=msfInfo({exit_code:result.status,stdout:result.stdout});assert(parsed&&parsed.kodi&&parsed.newer);
+    const cmd=msfTerminate(parsed);
+    assert.match(shell(cmd,'SOURCE_TYPE_HDMI2').stdout,/MSF_REPAIR=guard/);
+    assert.match(shell(cmd,'SOURCE_TYPE_HDMI1','4').stdout,/MSF_REPAIR=guard/);
+    procEntry(22,'DN_izen.art-app',101);assert.match(shell(cmd).stdout,/MSF_REPAIR=guard/);
+    procEntry(22,'DN_izen.art-app',100);assert(!fs.existsSync(calls));
+    assert.match(shell(cmd).stdout,/MSF_REPAIR=terminated/);
+    assert.equal(fs.readFileSync(calls,'utf8'),'org.tizen.art-app\n');
+  }finally{fs.rmSync(fixture,{recursive:true,force:true});}
+
+  let msfNow=0,msfState='art-awake',msfResult=info('21:100','22:200',0,false),hostError=absent,msfCalls=[],termResult='MSF_REPAIR=terminated',ownerOnline=true;
+  const msfController=new Controller({file,now:()=>msfNow,delay:async()=>{},readNative:async()=>msfState,rootConnected:()=>ownerOnline,
+      msfExecute:async(cmd,timeout,guard)=>{
+          assert(guard());msfCalls.push(cmd);
+          if(cmd===MSF_READ)return msfResult;
+          assert.equal(msfState,'other');assert(cmd.includes('is_kodi ||'));
+          assert(cmd.includes('app_launcher -t org.tizen.art-app'));return {exit_code:0,stdout:termResult};
+      },make(emit){if(hostError)return {wait:Promise.reject(Error(hostError)),close(){}};
+      return {wait:Promise.resolve(),close(){},request(n,p){
+          if(n==='get_current_artwork')return Promise.resolve({content_id:artwork});
+          if(n==='select_image'){artwork=p.content_id;emit(event(p.content_id,'Yes'));return Promise.resolve({event:n});}
+          return Promise.resolve({value:'on'});
+      }};}});
+  msfController.schedule=()=>{};msfController.save({enabled:true,photo:'MY_F1234'});
+  const msfTerms=()=>msfCalls.filter(x=>x!==MSF_READ).length;
+  async function msfTick(state,advance=31000){msfState=state;msfNow+=advance;await msfController.tick();await finish(msfController);}
+  // Initial normal generation, then absent host and younger server.
+  await msfTick('art-awake');await msfTick('art-awake',6100);
+  assert(msfController.msfFailure);await msfTick('art-awake');
+  assert.equal(msfTerms(),0);assert.match(msfController.msfNote,/No confirmed/);
+  msfResult=info('23:300','22:200',1,false);await msfTick('art-awake');
+  assert.match(msfController.msfNote,/waiting for awake HDMI 1/);assert.equal(msfTerms(),0);
+  await msfTick('art-asleep');assert.equal(msfTerms(),0);
+  await msfTick('other');assert.equal(msfTerms(),0); // Other app, not Kodi.
+  ownerOnline=false;msfResult=info('23:300','22:200',1,true);await msfTick('other');assert.equal(msfTerms(),0);
+  ownerOnline=true;await msfTick('other');assert.equal(msfTerms(),1);assert.equal(msfController.msfRepairs,1);
+  assert.equal(msfController.msfFailure,false);
+  // New Art entry restores the chosen image, not the Samsung fallback.
+  hostError=null;artwork='SAM-F9999';await msfTick('art-awake');await msfTick('art-awake',6100);
+  assert.equal(artwork,'MY_F1234');assert.equal(msfTerms(),1);
+  // Same generation fails again; never terminate again.
+  hostError=absent;await assert.rejects(msfController.inspect(),/No distinct Art host/);
+  msfResult=info('23:300','24:250',1,true);await msfTick('other');
+  assert.equal(msfTerms(),1);assert.match(msfController.msfNote,/Already attempted/);
+  // A distinct restart with an uncertain dispatch can be attempted once only.
+  msfResult=info('25:500','24:250',2,true);termResult='MSF_REPAIR=uncertain';
+  await msfTick('other');await msfTick('other');assert.equal(msfTerms(),2);
+  assert.match(msfController.msfNote,/Already attempted/);
+  const persisted=new Controller({file,msfExecute:async()=>{}});assert.equal(persisted.msfAttempted,boot+':25:500');
+  // Ambiguous host is not evidence; explicit disable suppresses any repair.
+  msfController.save({enabled:false,photo:'MY_F1234'});msfResult=info('26:600','24:250',3,true);
+  await msfTick('other');assert.equal(msfTerms(),2);
+  msfController.save({enabled:true,photo:'MY_F1234'});hostError=absent.replace('self','ambiguous');
+  await msfTick('art-awake');await msfTick('art-awake',6100);
+  assert.equal(msfController.msfFailure,false);await msfTick('other');assert.equal(msfTerms(),2);
+  msfController.stop();
+
   let writes=0;assert((await selectVerified(async(n)=>{if(n==='select_image'){writes++;throw Error('Art request timed out: select_image');}return {content_id:'MY_F1234'};},'MY_F1234',async()=>{})).ok);assert.equal(writes,1);
   await assert.rejects(selectVerified(async(n)=>{if(n==='select_image')writes++;return {content_id:'SAM-F9999'};},'MY_F1234',async()=>{}),/not confirmed/);assert.equal(writes,2);
- }finally{fs.unlinkSync(file);fs.rmdirSync(dir);}
+ }finally{fs.unlinkSync(file);if(fs.existsSync(file+".msf-attempt"))fs.unlinkSync(file+".msf-attempt");fs.rmdirSync(dir);}
  console.log('Local Art: gate, private photo validation, request correlation, persistence, opt-in and stop passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

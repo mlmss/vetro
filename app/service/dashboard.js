@@ -3147,7 +3147,7 @@ function localArtButtons(){
 }
 function localArtStatus(d,choose){
  localArtSavedPhoto=d.photo||'';
- $('localArtStatus').textContent=(d.enabled?'Enabled':'Disabled')+' · '+(d.photo||'No saved photo')+' · '+d.note+(d.last?' · '+d.last:'')+(d.storeError?' · '+d.storeError:'');
+ $('localArtStatus').textContent=(d.enabled?'Enabled':'Disabled')+' · '+(d.photo||'No saved photo')+' · '+d.note+(d.enabled&&d.msfRecovery?' · MSF: '+d.msfRecovery.note:'')+(d.last?' · '+d.last:'')+(d.storeError?' · '+d.storeError:'');
  $('localArtEvents').textContent=(d.events||[]).map(function(x){return x.time+' '+x.event;}).join('\\n');
  if(choose&&localArtPhotos.some(function(p){return p.id===d.photo;}))$('localArtPhoto').value=d.photo;
 }
