@@ -12,7 +12,7 @@ apps.push({appId:'com.samsung.tv.acr-service-app',packageId:'com.samsung.tv.acr-
 // Quick settings are split in horizontal tabs, one panel each, with the usual tab semantics
 assert.match(html,/<div id="quickTabs" class="tabs" role="tablist" aria-label="Quick settings">/);
 const qtabs=[...html.matchAll(/data-quick-tab="(\w+)" aria-controls="quickPanel-(\w+)" aria-selected="(true|false)" tabindex="(0|-1)"/g)];
-assert.deepEqual(qtabs.map(m=>m[1]),['general','privacy','voice','memory','uninstall','experimental','developer'],'Uninstall comes right after Disable; Experimental before Developer settings');assert.ok(qtabs.every(m=>m[1]===m[2]),'each tab controls its own panel');
+assert.deepEqual(qtabs.map(m=>m[1]),['general','privacy','voice','memory','uninstall','art','experimental','developer'],'Uninstall follows Disable; Art Mode has its own tab before Experimental and Developer settings');assert.ok(qtabs.every(m=>m[1]===m[2]),'each tab controls its own panel');
 assert.deepEqual(qtabs.map(m=>m[3]),['true'].concat(Array(qtabs.length-1).fill('false')),'one tab selected at a time');assert.deepEqual(qtabs.map(m=>m[4]),['0'].concat(Array(qtabs.length-1).fill('-1')),'roving tabindex');
 ['quickTracking','quickVoice','quickMemory','quickKeep','quickStorage','quickControl','quickExperimental'].forEach(id=>assert.ok(html.includes('id="'+id+'"'),id+' is still rendered'));
 assert.ok(!html.includes('qtab-home')&&!html.includes('quickPanel-home')&&!html.includes('id="quickHome"'),'Quick settings has no Home tab any more');
