@@ -25,9 +25,9 @@ function jpeg(b){
     return dimensions;
 }
 function newId(){var b=crypto.randomBytes(16);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;var h=b.toString('hex');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}
-function prepare(body,id,connectionId){
+function prepare(body,id,connectionId,matte,portrait){
     var date=new Date().toISOString().slice(0,19).replace(/-/g,':').replace('T',' ');
-    return {request_id:id,file_type:'jpg',file_size:body.length,image_date:date,matte_id:'none',portrait_matte_id:'none',conn_info:{d2d_mode:'socket',connection_id:connectionId,id:id}};
+    return {request_id:id,file_type:'jpg',file_size:body.length,image_date:date,matte_id:matte||'none',portrait_matte_id:portrait||'none',conn_info:{d2d_mode:'socket',connection_id:connectionId,id:id}};
 }
 function endpoint(d,host){
     if(!d||d.event!=='ready_to_use')throw Error('TV did not offer a D2D upload');
@@ -96,7 +96,7 @@ function portraitFor(matte,photo,options){
     if(options.some(function(o){return o.id===flexible;}))return flexible;
     return validMatte(photo.portraitMatte)?photo.portraitMatte:'none';
 }
-function matteRequest(name){return name==='change_matte'||name==='get_content_matte_list'||name==='start_preview'||name==='stop_preview';}
+function matteRequest(name){return name==='change_matte'||name==='get_content_matte_list';}
 function matteEvent(d,p){return !!(p&&p.name==='change_matte'&&d.event==='matte_changed'&&d.content_id===p.photo&&d.matte_id===p.matte&&!d.error&&d.stat!=='fail');}
 function matteListValue(d,photo){
     var a=parse(d.content_matte_list);
@@ -230,12 +230,8 @@ Channel.prototype.message=function(m){
     // Accept only exact post-dispatch personal photo IDs and is_shown=Yes.
     var selectionEvent=!!(p&&p.name==='select_image'&&shownEvent(d,p.photo));
     var changed=matteEvent(d,p);
-    // Preview broadcasts may not carry request IDs. Treat them as observations,
-    // not proof of the displayed content or of a saved matte.
-    var previewEvent=!!(p&&!d.request_id&&!d.id&&!d.error&&d.stat!=='fail'&&
-        ((p.name==='start_preview'&&d.event==='preview_started')||(p.name==='stop_preview'&&d.event==='preview_stopped')));
-    if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':changed?'matte-event':previewEvent?'preview-event':'unmatched'));
-    if(p&&(match||selectionEvent||changed||previewEvent)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error||(matteRequest(p.name)&&d.stat==='fail'))p.no(matteRequest(p.name)||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
+    if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':changed?'matte-event':'unmatched'));
+    if(p&&(match||selectionEvent||changed)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error||(matteRequest(p.name)&&d.stat==='fail'))p.no(matteRequest(p.name)||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
     this.event(d);
 };
 Channel.prototype.request=function(name,params,requestId){
@@ -251,9 +247,9 @@ Channel.prototype.request=function(name,params,requestId){
         });
     });
 };
-Channel.prototype.uploadPhoto=function(body,guard){
+Channel.prototype.uploadPhoto=function(body,guard,matte,portrait){
     var self=this,id=upload.newId(),connectionId=crypto.randomBytes(4).readUInt32BE(0);
-    return this.request('send_image',upload.prepare(body,id,connectionId),id).then(function(d){
+    return this.request('send_image',upload.prepare(body,id,connectionId,matte,portrait),id).then(function(d){
         if(self.closed||!guard())throw Error('Art upload cancelled before transfer');
         return upload.transfer(self,d,body,guard);
     });
@@ -435,9 +431,9 @@ Controller.prototype.run=function(fn){
         if(name==='select_image')op.selection={id:params.content_id,shown:false};
         return op.channel.request(name,params);
     });}
-    request.uploadPhoto=function(body){return awake().then(function(){
+    request.uploadPhoto=function(body,matte,portrait){return awake().then(function(){
         if(!live())throw Error('Art upload cancelled');
-        op.uploading=true;return op.channel.uploadPhoto(body,live);
+        op.uploading=true;return op.channel.uploadPhoto(body,live,matte,portrait);
     });};
     request.uploadedIds=function(){return (op.added||[]).slice();};
     request.proof=function(id){return !!(live()&&op.selection&&op.selection.id===id&&op.selection.shown);};
@@ -562,52 +558,35 @@ Controller.prototype.changeMatte=function(photo,matte){
         });
     });
 };
-// Opt-in preview only: bounded display, then one stop request. No save or select.
-Controller.prototype.previewMatte=function(photo,matte){
-    var self=this;
-    if(!own(photo)||!validMatte(matte))return Promise.reject(Error('Choose a personal photo and a supported matte'));
-    return this.run(function(request){
-        function reply(d){return d&&typeof d.event==='string'&&/^[a-zA-Z_]{1,48}$/.test(d.event)?d.event:'reply';}
-        var selected,portrait,start;
-        return request('get_content_list',{category_id:CATEGORY}).then(function(d){
-            selected=photos(d).find(function(p){return p.id===photo;});if(!selected)throw Error('Photo not found');
-            return request('get_matte_list');
-        }).then(function(d){
-            var options=matteOptions(d);if(!options.some(function(o){return o.id===matte;}))throw Error('Matte not offered by this TV');
-            portrait=portraitFor(matte,selected,options);
-            return request('start_preview',{content_id:photo,category_id:CATEGORY,matte_id:matte,portrait_matte_id:portrait}).then(function(d){
-                start=reply(d);return self.delay(15000);
-            },function(e){
-                if(!/Art request timed out: start_preview/.test(e.message))throw e;
-                start='timeout'; // possible preview, attempt cleanup immediately
-            });
-        }).then(function(){
-            return request('stop_preview').then(function(d){
-                return {ok:true,start:start,stop:reply(d),matte:matte,portraitMatte:portrait};
-            },function(e){
-                throw Error('Preview start: '+start+'; stop not confirmed: '+e.message+'. If preview remains visible, switch out of Art Mode and back.');
-            });
-        });
-    });
-};
-Controller.prototype.uploadPhoto=function(body){
-    var self=this,dimensions;
+Controller.prototype.uploadPhoto=function(body,matte){
+    var self=this,dimensions;matte=matte===undefined?'none':matte;
+    if(!validMatte(matte))return Promise.reject(Error('Choose a supported upload matte'));
     try{dimensions=upload.jpeg(body);}catch(e){return Promise.reject(e);}
     return this.run(function(request){
-        var before;
+        var before,portrait='none';
+        function imported(p,list,verification){
+            var actual=validMatte(p.matte)?p.matte:'unknown';
+            return {ok:true,photo:p.id,photos:list,verification:verification,requestedMatte:matte,actualMatte:actual,matteVerified:actual===matte};
+        }
         function read(){return request('get_content_list',{category_id:CATEGORY}).then(photos);}
         function verify(attempt){return self.delay(2000).then(read).then(function(list){
             var added=list.filter(function(p){return !before.some(function(old){return old.id===p.id;});});
             var matching=added.filter(function(p){return upload.matches(p,dimensions);});
             var reported=matching.filter(function(p){return request.uploadedIds().indexOf(p.id)>=0;});
-            if(reported.length===1)return {ok:true,photo:reported[0].id,photos:list,verification:'image_added and list'};
-            if(added.length===1&&matching.length===1)return {ok:true,photo:matching[0].id,photos:list,verification:'new personal photo in list'};
+            if(reported.length===1)return imported(reported[0],list,'image_added and list');
+            if(added.length===1&&matching.length===1)return imported(matching[0],list,'new personal photo in list');
             if(attempt<2)return verify(attempt+1);
             throw Error('Upload could not be verified. Reload photos before trying again.');
         });}
         return request('get_artmode_status').then(function(d){
             if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return read();
-        }).then(function(list){before=list;if(list.length>=500)throw Error('Too many photos to safely verify an upload');return request.uploadPhoto(body);}).then(function(){return verify(0);});
+        }).then(function(list){before=list;if(list.length>=500)throw Error('Too many photos to safely verify an upload');
+            if(matte==='none')return;
+            return request('get_matte_list').then(function(d){
+                var options=matteOptions(d);if(!options.some(function(o){return o.id===matte;}))throw Error('Upload matte not offered by this TV');
+                portrait=portraitFor(matte,{},options);
+            });
+        }).then(function(){return request.uploadPhoto(body,matte,portrait);}).then(function(){return verify(0);});
     });
 };
 module.exports={matteOptions:matteOptions,matteListValue:matteListValue,portraitFor:portraitFor,matteRefusal:matteRefusal,upload:upload,Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};

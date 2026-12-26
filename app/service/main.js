@@ -1818,7 +1818,7 @@ var server = http.createServer(function (req, res) {
                 if(body.length!==size)return finish({error:'Incomplete JPEG upload'},400);
                 Promise.resolve().then(function(){
                     localArt.setAddress(req.socket&&req.socket.localAddress,PORT);
-                    return localArt.uploadPhoto(body);
+                    return localArt.uploadPhoto(body,h['x-vetro-art-matte']);
                 }).then(function(d){finish(d);},function(e){finish({error:e.message},409);});
             },artUpload.MAX_BYTES,true);
         }
@@ -1832,7 +1832,6 @@ var server = http.createServer(function (req, res) {
                 if(p.action==='show')return localArt.show(p.photo);
                 if(p.action==='mattes')return localArt.mattes();
                 if(p.action==='matte')return localArt.changeMatte(p.photo,p.matte);
-                if(p.action==='preview-matte')return localArt.previewMatte(p.photo,p.matte);
                 throw Error('Invalid personal Art action');
             }).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });

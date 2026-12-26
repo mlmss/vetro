@@ -19,6 +19,7 @@ class Element{
  set textContent(x){this.text=String(x);this.children=[];this.value='';}
  get textContent(){return this.text;}
  setAttribute(k,v){this[k]=v;}
+ removeAttribute(k){delete this[k];}
  appendChild(el){this.children.push(el); if(this.children.length===1&&el.value)this.value=el.value;return el;}
 }
 const els=new Map();
@@ -42,7 +43,6 @@ const api=async(path,payload)=>{
  if(path==='/local-art'){
   if(payload?.action==='inspect')return {photos:[{id:samplePhoto,matte}]};
   if(payload?.action==='mattes')return {options:[{id:'none',style:'none',color:''},{id:'modernthin_polar',style:'modernthin',color:'polar'},{id:'modernthin_black',style:'modernthin',color:'black'}]};
-  if(payload?.action==='preview-matte')return {ok:true,start:'preview_started',stop:'preview_stopped',matte:payload.matte,portraitMatte:'flexible_black'};
   if(payload?.action==='matte'){matte=payload.matte;return {ok:true,photo:samplePhoto,matte,photos:[{id:samplePhoto,matte}]};}
   if(payload?.action==='disable')art.enabled=false;
   if(payload?.action==='save'){art.enabled=true;art.photo=payload.photo;}
@@ -51,7 +51,14 @@ const api=async(path,payload)=>{
  if(path==='/native-art-settings')return native;
  throw Error('Unexpected API '+path);
 };
-const ctx={$,api,document:{createElement:()=>new Element()},window:{confirm:()=>true},Promise,console};
+let uploadHeader={},uploadCount=0,matteMismatch=false;
+class XHR {
+ constructor(){this.upload={};}
+ open(method,path){assert.equal(path,'/local-art/upload');}
+ setRequestHeader(k,v){uploadHeader[k]=v;}
+ send(){uploadCount++;this.status=200;this.responseText=JSON.stringify({ok:true,photo:samplePhoto,photos:[{id:samplePhoto,matte:matteMismatch?'none':'modernthin_black'}],matteVerified:!matteMismatch,actualMatte:matteMismatch?'none':'modernthin_black'});this.onload();}
+}
+const ctx={$,api,XMLHttpRequest:XHR,document:{createElement:()=>new Element()},window:{confirm:()=>true},Promise,console};
 vm.createContext(ctx);
 vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUpdate=loadUpdate();')),ctx);
 (async()=>{
@@ -69,10 +76,11 @@ vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUp
  assert.equal(JSON.stringify(payload),JSON.stringify({action:'start',threshold:0,dry:false,daily:true,night:{enabled:true,threshold:1,delaySeconds:90},continuous:true,confirmed:true}));
  await $('artNightStop').onclick();assert.equal(calls[calls.length-1].payload.action,'night-disable');
  await ctx.localArtRun('reload');assert.equal($('localArtPhoto').value,samplePhoto);
- await $('localArtMatteLoad').onclick();assert.equal($('localArtMatteStyle').value,'modernthin');assert.equal($('localArtMatteColor').value,'polar');assert($('localArtMatteApply').disabled);
- $('localArtMatteColor').value='black';$('localArtMatteColor').onchange();assert(!$('localArtMatteApply').disabled);
- await $('localArtMattePreview').onclick();assert.equal(calls.find(x=>x.payload?.action==='preview-matte').payload.matte,'modernthin_black');assert.match($('localArtMatteStatus').textContent,/No save sent/);assert(!calls.some(x=>x.payload?.action==='matte'));
- await $('localArtMatteApply').onclick();assert.equal(calls.find(x=>x.payload?.action==='matte').payload.matte,'modernthin_black');assert.match($('localArtMatteStatus').textContent,/saved and verified/);assert($('localArtMatteApply').disabled);
+ assert(!htmlOnly.includes('id="localArtMatteApply"'));assert(!htmlOnly.includes('id="localArtMattePreview"'));
+ await $('localArtUploadMatteLoad').onclick();assert.equal($('localArtUploadMatteStyle').value,'none');
+ $('localArtUploadMatteStyle').value='modernthin';$('localArtUploadMatteStyle').onchange();$('localArtUploadMatteColor').value='black';
+ $('localArtFiles').files=[{name:'sample.jpg',size:10}];await $('localArtUpload').onclick();assert.equal(uploadHeader['X-Vetro-Art-Matte'],'modernthin_black');assert.equal(uploadCount,1);assert.match($('localArtUploadStatus').textContent,/imported and verified with modernthin_black/);
+ matteMismatch=true;$('localArtFiles').files=[{name:'a.jpg',size:10},{name:'b.jpg',size:10}];await $('localArtUpload').onclick();assert.equal(uploadCount,2);assert.match($('localArtUploadStatus').textContent,/1 imported.*No further photos sent/);
  await ctx.localArtRun('show');assert(calls.some(x=>x.payload?.action==='show'&&x.payload.photo===samplePhoto));
  await ctx.localArtRun('enable');assert(calls.some(x=>x.payload?.action==='save'&&x.payload.photo===samplePhoto));
  await ctx.localArtRun('disable');assert(!art.enabled);

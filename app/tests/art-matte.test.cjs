@@ -46,22 +46,5 @@ assert.match(refused.message,/Samsung error -7/);
  dedicated=null;timeout=true;await assert.rejects(controller.changeMatte(samplePhoto,'modernthin_black'),/Request: timeout.*photo list: modernthin_polar; matte list: modernthin_polar/);assert.equal(writes.length,5);
  state='art-asleep';await assert.rejects(controller.changeMatte(samplePhoto,'none'),/not confirmed awake/);assert.equal(writes.length,5);
  assert.equal(controller.saved.enabled,false);
- let calls=[],waits=[],previewState='art-awake',previewFailure=null;
- const preview=new Controller({file:'/nonexistent/vetro-preview-test.json',readNative:async()=>previewState,delay:async(ms)=>{waits.push(ms);},make(){return {wait:Promise.resolve(),close(){},request:async(n,p)=>{
-  calls.push({n,p});
-  if(n==='get_content_list')return {content_list:JSON.stringify([{content_id:samplePhoto,category_id:'MY-C0002',matte_id:'none'}])};
-  if(n==='get_matte_list')return offer;
-  if(n==='start_preview'){if(previewFailure==='timeout')throw Error('Art request timed out: start_preview');if(previewFailure==='refuse')throw matteRefusal(n,{error_code:-7});return {event:'preview_started'};}
-  if(n==='stop_preview')return {event:'preview_stopped'};
-  throw Error('Unexpected request '+n);
- }}}});
- let pres=await preview.previewMatte(samplePhoto,'modernthin_polar');
- assert.equal(pres.start,'preview_started');assert.equal(pres.stop,'preview_stopped');assert.deepEqual(waits,[15000]);
- assert.deepEqual(calls.map(x=>x.n),['get_content_list','get_matte_list','start_preview','stop_preview']);
- assert.deepEqual(calls[2].p,{content_id:samplePhoto,category_id:'MY-C0002',matte_id:'modernthin_polar',portrait_matte_id:'flexible_polar'});
- calls=[];waits=[];previewFailure='timeout';pres=await preview.previewMatte(samplePhoto,'modernthin_polar');assert.equal(pres.start,'timeout');assert.deepEqual(waits,[]);assert.equal(calls.filter(x=>x.n==='stop_preview').length,1);
- calls=[];previewFailure='refuse';await assert.rejects(preview.previewMatte(samplePhoto,'modernthin_polar'),/Samsung error -7/);assert(!calls.some(x=>x.n==='stop_preview'));
- calls=[];previewState='art-asleep';await assert.rejects(preview.previewMatte(samplePhoto,'none'),/not confirmed awake/);assert.deepEqual(calls,[]);
-
  console.log('Art matte: dynamic options, legacy IDs, personal photo-only, single verified write, no retry and no asleep writes passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

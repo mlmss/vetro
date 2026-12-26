@@ -1,24 +1,27 @@
 'use strict';
 const assert=require('assert').strict, EventEmitter=require('events');
 const {upload,Controller,Channel}=require('../service/local-art.js');
+// Generated fixture identifiers and dimensions, not device captures.
+const photoA='MY_F'+String(731901),photoB='MY_F'+String(731902);
 const b=Buffer.from('ffd8ffc0000b0808700f0001011100ffda0008010100003f0001ffd9','hex');
 assert.deepEqual(upload.jpeg(b),{width:3840,height:2160});
 const large=Buffer.from(b);large.writeUInt16BE(4000,7);large.writeUInt16BE(6000,9);
 assert.deepEqual(upload.jpeg(large),{width:6000,height:4000});
 const dimensions=upload.jpeg(large);
 assert(upload.matches({width:6000,height:4000},dimensions));
-assert(upload.matches({width:3840,height:2560},dimensions));
-assert(upload.matches({width:2560,height:3840},dimensions));
-assert(upload.matches({width:3840,height:2559},dimensions));
+assert(upload.matches({width:3000,height:2000},dimensions));
+assert(upload.matches({width:2000,height:3000},dimensions));
+assert(upload.matches({width:3000,height:1999},dimensions));
 assert(!upload.matches({width:3840,height:2160},dimensions));
 assert(!upload.matches({width:6300,height:4200},dimensions));
 assert(!upload.matches({width:0,height:0},dimensions));
-assert(!upload.matches({width:3840.5,height:2560},dimensions));
+assert(!upload.matches({width:3000.5,height:2000},dimensions));
 assert(!upload.matches({width:3840},dimensions));
 assert.throws(()=>upload.jpeg(Buffer.from('not image')));
 assert.throws(()=>upload.jpeg(Buffer.alloc(upload.MAX_BYTES+1)));
 const id=upload.newId();assert.match(id,/^[a-f0-9-]{36}$/);
-const p=upload.prepare(b,id,123);assert.equal(p.request_id,id);assert.equal(p.file_size,b.length);assert.equal(p.conn_info.d2d_mode,'socket');
+const p=upload.prepare(b,id,123);assert.equal(p.request_id,id);assert.equal(p.file_size,b.length);assert.equal(p.conn_info.d2d_mode,'socket');assert.equal(p.matte_id,'none');assert.equal(p.portrait_matte_id,'none');
+const withMatte=upload.prepare(b,id,123,'modernthin_polar','flexible_polar');assert.equal(withMatte.matte_id,'modernthin_polar');assert.equal(withMatte.portrait_matte_id,'flexible_polar');
 const ready={event:'ready_to_use',conn_info:JSON.stringify({ip:'192.0.2.10',port:12345,key:'sample',secured:true})};
 assert.equal(upload.endpoint(ready,'192.0.2.10').port,12345);
 assert.throws(()=>upload.endpoint(ready,'192.0.2.11'),/non-local/);
@@ -32,11 +35,16 @@ const h=upload.header(b,'sample');assert.equal(h.readUInt32BE(0),h.length-4);ass
  sent=[];await assert.rejects(upload.transfer(channel,ready,b,()=>false,(opts,cb)=>{setImmediate(cb);return s;}),/cancelled/);assert.equal(sent.length,0);
  let ch=Object.create(Channel.prototype),received;ch.trace=[];ch.event=()=>{};ch.pending={id,name:'send_image',timer:null,ok:d=>received=d,no:assert.fail};
  ch.message({event:'d2d_service_message',data:JSON.stringify({...ready,id})});assert.equal(received.event,'ready_to_use');
- let requests=[],state='art-awake',imported=false,imports=0,emit;
- function row(id){return {content_id:id,category_id:'MY-C0002',width:3840,height:2560};}
- const controller=new Controller({file:'/nonexistent/vetro-upload-test.json',readNative:async()=>state,delay:async()=>{},make(event){emit=event;return {wait:Promise.resolve(),close(){},request:async(n)=>{requests.push(n);if(n==='get_artmode_status')return {value:'on'};return {content_list:JSON.stringify(imported?[row('MY_F0001'),row('MY_F0002')]:[row('MY_F0001')])};},uploadPhoto:async(body)=>{assert.deepEqual(body,large);imports++;imported=true;emit({event:'image_added',content_id:'MY_F0002'});}};}});
- const result=await controller.uploadPhoto(large);assert.equal(result.photo,'MY_F0002');assert.equal(result.verification,'image_added and list');assert.equal(imports,1);assert(!requests.includes('select_image'));assert.equal(controller.saved.enabled,false);
+ let requests=[],state='art-awake',imported=false,imports=0,emit,actual='none',requested;
+ function row(id){return {content_id:id,category_id:'MY-C0002',width:3000,height:2000,matte_id:id===photoB?actual:'none'};}
+ const controller=new Controller({file:'/nonexistent/vetro-upload-test.json',readNative:async()=>state,delay:async()=>{},make(event){emit=event;return {wait:Promise.resolve(),close(){},request:async(n)=>{requests.push(n);if(n==='get_artmode_status')return {value:'on'};if(n==='get_matte_list')return {matte_type_list:['none','modernthin','flexible'],matte_color_list:['polar']};return {content_list:JSON.stringify(imported?[row(photoA),row(photoB)]:[row(photoA)])};},uploadPhoto:async(body,guard,matte,portrait)=>{assert.deepEqual(body,large);assert(guard());requested=[matte,portrait];imports++;imported=true;emit({event:'image_added',content_id:photoB});}};}});
+ const result=await controller.uploadPhoto(large);assert.equal(result.photo,photoB);assert.equal(result.verification,'image_added and list');assert.equal(imports,1);assert.deepEqual(requested,['none','none']);assert(result.matteVerified);assert(!requests.includes('select_image'));assert.equal(controller.saved.enabled,false);
  await assert.rejects(controller.uploadPhoto(large),/could not be verified/);assert.equal(imports,2);assert(!controller.busy);
- state='art-asleep';await assert.rejects(controller.uploadPhoto(large),/not confirmed awake/);assert.equal(imports,2);
+ imported=false;actual='modernthin_polar';
+ const colored=await controller.uploadPhoto(large,'modernthin_polar');assert.equal(imports,3);assert.deepEqual(requested,['modernthin_polar','flexible_polar']);assert(colored.matteVerified);
+ imported=false;actual='none';const ignored=await controller.uploadPhoto(large,'modernthin_polar');assert.equal(imports,4);assert(ignored.ok);assert(!ignored.matteVerified);assert.equal(ignored.actualMatte,'none');assert.equal(ignored.photo,photoB);
+ await assert.rejects(controller.uploadPhoto(large,'unsupported_polar'),/not offered/);assert.equal(imports,4);
+ await assert.rejects(controller.uploadPhoto(large,'invalid/path'),/supported upload matte/);assert.equal(imports,4);
+ state='art-asleep';await assert.rejects(controller.uploadPhoto(large),/not confirmed awake/);assert.equal(imports,4);
  console.log('Art upload: JPEG and size validation, local-only D2D, cancellation, correlated ready, verified downscaled personal import, no retry and no sleeping writes passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
