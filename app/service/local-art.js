@@ -96,7 +96,7 @@ function portraitFor(matte,photo,options){
     if(options.some(function(o){return o.id===flexible;}))return flexible;
     return validMatte(photo.portraitMatte)?photo.portraitMatte:'none';
 }
-function matteRequest(name){return name==='change_matte'||name==='get_content_matte_list';}
+function matteRequest(name){return name==='change_matte'||name==='get_content_matte_list'||name==='start_preview'||name==='stop_preview';}
 function matteEvent(d,p){return !!(p&&p.name==='change_matte'&&d.event==='matte_changed'&&d.content_id===p.photo&&d.matte_id===p.matte&&!d.error&&d.stat!=='fail');}
 function matteListValue(d,photo){
     var a=parse(d.content_matte_list);
@@ -230,8 +230,12 @@ Channel.prototype.message=function(m){
     // Accept only exact post-dispatch personal photo IDs and is_shown=Yes.
     var selectionEvent=!!(p&&p.name==='select_image'&&shownEvent(d,p.photo));
     var changed=matteEvent(d,p);
-    if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':changed?'matte-event':'unmatched'));
-    if(p&&(match||selectionEvent||changed)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error||(matteRequest(p.name)&&d.stat==='fail'))p.no(matteRequest(p.name)||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
+    // Preview broadcasts may not carry request IDs. Treat them as observations,
+    // not proof of the displayed content or of a saved matte.
+    var previewEvent=!!(p&&!d.request_id&&!d.id&&!d.error&&d.stat!=='fail'&&
+        ((p.name==='start_preview'&&d.event==='preview_started')||(p.name==='stop_preview'&&d.event==='preview_stopped')));
+    if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':changed?'matte-event':previewEvent?'preview-event':'unmatched'));
+    if(p&&(match||selectionEvent||changed||previewEvent)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error||(matteRequest(p.name)&&d.stat==='fail'))p.no(matteRequest(p.name)||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
     this.event(d);
 };
 Channel.prototype.request=function(name,params,requestId){
@@ -555,6 +559,34 @@ Controller.prototype.changeMatte=function(photo,matte){
                     throw e;
                 });
             }).catch(function(e){if(!/Art request timed out: change_matte/.test(e.message))throw e;response='timeout';}).then(function(){return verify(0);});
+        });
+    });
+};
+// Opt-in preview only: bounded display, then one stop request. No save or select.
+Controller.prototype.previewMatte=function(photo,matte){
+    var self=this;
+    if(!own(photo)||!validMatte(matte))return Promise.reject(Error('Choose a personal photo and a supported matte'));
+    return this.run(function(request){
+        function reply(d){return d&&typeof d.event==='string'&&/^[a-zA-Z_]{1,48}$/.test(d.event)?d.event:'reply';}
+        var selected,portrait,start;
+        return request('get_content_list',{category_id:CATEGORY}).then(function(d){
+            selected=photos(d).find(function(p){return p.id===photo;});if(!selected)throw Error('Photo not found');
+            return request('get_matte_list');
+        }).then(function(d){
+            var options=matteOptions(d);if(!options.some(function(o){return o.id===matte;}))throw Error('Matte not offered by this TV');
+            portrait=portraitFor(matte,selected,options);
+            return request('start_preview',{content_id:photo,category_id:CATEGORY,matte_id:matte,portrait_matte_id:portrait}).then(function(d){
+                start=reply(d);return self.delay(15000);
+            },function(e){
+                if(!/Art request timed out: start_preview/.test(e.message))throw e;
+                start='timeout'; // possible preview, attempt cleanup immediately
+            });
+        }).then(function(){
+            return request('stop_preview').then(function(d){
+                return {ok:true,start:start,stop:reply(d),matte:matte,portraitMatte:portrait};
+            },function(e){
+                throw Error('Preview start: '+start+'; stop not confirmed: '+e.message+'. If preview remains visible, switch out of Art Mode and back.');
+            });
         });
     });
 };

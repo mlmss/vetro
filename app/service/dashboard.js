@@ -500,7 +500,7 @@ ${tunerPage.css}</style></head><body>
 <div id="quickPanel-experimental" class="stack" role="tabpanel" aria-labelledby="qtab-experimental" hidden><section class="quick-group" aria-labelledby="quickExperimentalTitle"><h2 class="section-title" id="quickExperimentalTitle">${sectionIcon('experimental')}Experimental</h2><p class="section-note">New settings, and settings that may not work on every TV. Each one turns off here.</p><div id="quickExperimental"><p class="section-note">Reading the TV…</p></div></section></div><div id="quickPanel-art" class="stack" role="tabpanel" aria-labelledby="qtab-art" hidden>
 <section class="quick-group" aria-labelledby="localArtHeading"><h2 class="section-title" id="localArtHeading">${sectionIcon('preview')}Personal photos</h2><p class="section-note">Display photos already stored on your TV. Turn on automatic restoration to show your selected photo after entering or waking in Art Mode.</p>
 <div class="field"><label for="localArtPhoto">Photo</label><div class="row"><select id="localArtPhoto" aria-label="Personal photo" disabled><option value="">Load your photos</option></select><button id="localArtReload" class="btn" type="button">Load photos</button><button id="localArtShow" class="btn" type="button" disabled>Show photo</button></div></div>
-<details><summary>Matte (passepartout)</summary><div class="row"><button id="localArtMatteLoad" class="btn" type="button" disabled>Load matte options</button><span id="localArtMatteCurrent" class="section-note">Select a photo first.</span></div><div class="form-grid"><label class="field"><span>Style</span><select id="localArtMatteStyle" disabled></select></label><label class="field"><span>Color</span><select id="localArtMatteColor" disabled></select></label></div><button id="localArtMatteApply" class="btn" type="button" disabled>Apply matte</button><p id="localArtMatteStatus" role="status" aria-live="polite" class="notice"></p></details><details><summary>Upload photos</summary><p class="section-note">Choose .jpg or .jpeg images up to 10 MiB each. Keep Art Mode awake during import. Photos are sent only to this TV.</p><input type="file" id="localArtFiles" accept="image/jpeg,.jpg,.jpeg" multiple aria-label="Choose photos"><div class="row"><img id="localArtPreview" alt="Selected photo preview" hidden style="max-width:180px;max-height:110px;object-fit:contain"><span id="localArtFileCount" class="section-note"></span></div><div class="row"><button type="button" class="btn" id="localArtUpload" disabled>Upload photos</button><progress id="localArtProgress" hidden max="100" value="0" aria-label="Photo upload progress"></progress></div><p id="localArtUploadStatus" class="notice" role="status" aria-live="polite"></p></details>
+<details><summary>Matte (passepartout)</summary><div class="row"><button id="localArtMatteLoad" class="btn" type="button" disabled>Load matte options</button><span id="localArtMatteCurrent" class="section-note">Select a photo first.</span></div><div class="form-grid"><label class="field"><span>Style</span><select id="localArtMatteStyle" disabled></select></label><label class="field"><span>Color</span><select id="localArtMatteColor" disabled></select></label></div><div class="row"><button id="localArtMattePreview" class="btn" type="button" disabled>Preview matte (15 s)</button><button id="localArtMatteApply" class="btn" type="button" disabled>Apply matte</button></div><p id="localArtMatteStatus" role="status" aria-live="polite" class="notice"></p></details><details><summary>Upload photos</summary><p class="section-note">Choose .jpg or .jpeg images up to 10 MiB each. Keep Art Mode awake during import. Photos are sent only to this TV.</p><input type="file" id="localArtFiles" accept="image/jpeg,.jpg,.jpeg" multiple aria-label="Choose photos"><div class="row"><img id="localArtPreview" alt="Selected photo preview" hidden style="max-width:180px;max-height:110px;object-fit:contain"><span id="localArtFileCount" class="section-note"></span></div><div class="row"><button type="button" class="btn" id="localArtUpload" disabled>Upload photos</button><progress id="localArtProgress" hidden max="100" value="0" aria-label="Photo upload progress"></progress></div><p id="localArtUploadStatus" class="notice" role="status" aria-live="polite"></p></details>
 <div class="row"><button id="localArtEnable" class="btn" type="button" disabled>Restore automatically</button><button id="localArtDisable" class="btn" type="button">Turn off restoration</button><button id="localArtRefresh" class="btn" type="button">Refresh status</button></div><p id="localArtStatus" role="status" aria-live="polite" class="notice">Open Art Mode to load your photos.</p>
 <details><summary>Recent activity</summary><pre id="localArtEvents" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto"></pre></details></section>
 <section class="quick-group" aria-labelledby="nativeArtHeading"><h2 class="section-title" id="nativeArtHeading">${sectionIcon('sliders')}Display and motion</h2><p class="section-note">Open Art Mode on the TV to read or change its native settings.</p><button type="button" class="btn" id="nativeArtRefresh">Read settings</button><div id="nativeArtRows"></div><p id="nativeArtStatus" role="status" aria-live="polite" class="notice">Settings not yet loaded.</p><details id="nativeArtBackup" hidden><summary>Saved previous values</summary><div id="nativeArtBackupRows"></div></details></section>
@@ -3214,6 +3214,7 @@ function localArtMatteButtons(){
  $('localArtMatteLoad').disabled=localArtBusy||!photo;
  $('localArtMatteStyle').disabled=localArtBusy||!ready;
  $('localArtMatteColor').disabled=localArtBusy||!ready||$('localArtMatteStyle').value==='none';
+ $('localArtMattePreview').disabled=localArtBusy||!ready||!choice;
  $('localArtMatteApply').disabled=localArtBusy||!ready||!choice||choice.id===photo.matte;
 }
 function matteSelect(select,values,preferred){
@@ -3231,6 +3232,14 @@ function syncLocalMatte(){
  localArtMatteOptions.forEach(function(o){if(styles.indexOf(o.style)<0)styles.push(o.style);});
  matteSelect($('localArtMatteStyle'),styles,current&&current.style);matteColors(current&&current.color);
 }
+function localArtPreviewMatte(){
+ if(localArtBusy)return;
+ var photo=localMattePhoto(),choice=localMatteChoice();if(!photo||!choice)return;
+ localArtBusy=true;localArtButtons();$('localArtMatteStatus').textContent='Preview requested. Watch the TV; no matte will be saved.';
+ return api('/local-art',{action:'preview-matte',photo:photo.id,matte:choice.id,confirmed:true}).then(function(d){
+  $('localArtMatteStatus').textContent='Preview start: '+d.start+' · Stop: '+d.stop+' · '+d.matte+' / '+d.portraitMatte+' · No save sent.';
+ },function(e){$('localArtMatteStatus').textContent=e.message;}).finally(function(){localArtBusy=false;localArtButtons();});
+}
 function localArtMatteRun(apply){
  if(localArtBusy)return;
  var photo=localMattePhoto(),choice=localMatteChoice();if(!photo||apply&&(!choice||choice.id===photo.matte))return;
@@ -3241,6 +3250,7 @@ function localArtMatteRun(apply){
  },function(e){$('localArtMatteStatus').textContent=e.message;}).finally(function(){localArtBusy=false;localArtButtons();});
 }
 $('localArtPhoto').onchange=syncLocalMatte;$('localArtMatteStyle').onchange=function(){matteColors();};$('localArtMatteColor').onchange=localArtMatteButtons;
+$('localArtMattePreview').onclick=localArtPreviewMatte;
 $('localArtMatteLoad').onclick=function(){return localArtMatteRun(false);};$('localArtMatteApply').onclick=function(){return localArtMatteRun(true);};
 function localArtFileSelection(){
  var files=$('localArtFiles').files||[],preview=$('localArtPreview');

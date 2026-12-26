@@ -24,9 +24,10 @@ class Element{
 const els=new Map();
 function $(id){assert(htmlOnly.includes('id="'+id+'"'),'Missing DOM id '+id);if(!els.has(id))els.set(id,new Element());return els.get(id);}
 const calls=[];
+const samplePhoto='MY_F'+String(918311);
 const night={enabled:true,threshold:1,delaySeconds:60,note:'Light above night threshold'};
 let wake={enabled:true,continuous:true,threshold:0,saved:{threshold:0,night},night,state:'awake',armed:true,sensor:{light:2,motion:1},note:'Armed; Art awake'};
-let art={enabled:true,photo:'MY_F1234',note:'Requested photo reported shown by Art event',msfRecovery:{note:'Watching MSF generation'},events:[{time:'2026-01-01',event:'Art wake detected'}]};
+let art={enabled:true,photo:samplePhoto,note:'Requested photo reported shown by Art event',msfRecovery:{note:'Watching MSF generation'},events:[{time:'2026-01-01',event:'Art wake detected'}]};
 let native={settings:[{item:'motion_timer',value:'30',values:['off','5','30'],writable:true}],backup:{motion_timer:{original:'30',previous:'5'}}};
 let fail=false,matte='modernthin_polar';
 const api=async(path,payload)=>{
@@ -39,9 +40,10 @@ const api=async(path,payload)=>{
   return wake;
  }
  if(path==='/local-art'){
-  if(payload?.action==='inspect')return {photos:[{id:'MY_F1234',matte}]};
+  if(payload?.action==='inspect')return {photos:[{id:samplePhoto,matte}]};
   if(payload?.action==='mattes')return {options:[{id:'none',style:'none',color:''},{id:'modernthin_polar',style:'modernthin',color:'polar'},{id:'modernthin_black',style:'modernthin',color:'black'}]};
-  if(payload?.action==='matte'){matte=payload.matte;return {ok:true,photo:'MY_F1234',matte,photos:[{id:'MY_F1234',matte}]};}
+  if(payload?.action==='preview-matte')return {ok:true,start:'preview_started',stop:'preview_stopped',matte:payload.matte,portraitMatte:'flexible_black'};
+  if(payload?.action==='matte'){matte=payload.matte;return {ok:true,photo:samplePhoto,matte,photos:[{id:samplePhoto,matte}]};}
   if(payload?.action==='disable')art.enabled=false;
   if(payload?.action==='save'){art.enabled=true;art.photo=payload.photo;}
   return art;
@@ -66,12 +68,13 @@ vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUp
  const payload=calls[calls.length-1].payload;
  assert.equal(JSON.stringify(payload),JSON.stringify({action:'start',threshold:0,dry:false,daily:true,night:{enabled:true,threshold:1,delaySeconds:90},continuous:true,confirmed:true}));
  await $('artNightStop').onclick();assert.equal(calls[calls.length-1].payload.action,'night-disable');
- await ctx.localArtRun('reload');assert.equal($('localArtPhoto').value,'MY_F1234');
+ await ctx.localArtRun('reload');assert.equal($('localArtPhoto').value,samplePhoto);
  await $('localArtMatteLoad').onclick();assert.equal($('localArtMatteStyle').value,'modernthin');assert.equal($('localArtMatteColor').value,'polar');assert($('localArtMatteApply').disabled);
  $('localArtMatteColor').value='black';$('localArtMatteColor').onchange();assert(!$('localArtMatteApply').disabled);
+ await $('localArtMattePreview').onclick();assert.equal(calls.find(x=>x.payload?.action==='preview-matte').payload.matte,'modernthin_black');assert.match($('localArtMatteStatus').textContent,/No save sent/);assert(!calls.some(x=>x.payload?.action==='matte'));
  await $('localArtMatteApply').onclick();assert.equal(calls.find(x=>x.payload?.action==='matte').payload.matte,'modernthin_black');assert.match($('localArtMatteStatus').textContent,/saved and verified/);assert($('localArtMatteApply').disabled);
- await ctx.localArtRun('show');assert(calls.some(x=>x.payload?.action==='show'&&x.payload.photo==='MY_F1234'));
- await ctx.localArtRun('enable');assert(calls.some(x=>x.payload?.action==='save'&&x.payload.photo==='MY_F1234'));
+ await ctx.localArtRun('show');assert(calls.some(x=>x.payload?.action==='show'&&x.payload.photo===samplePhoto));
+ await ctx.localArtRun('enable');assert(calls.some(x=>x.payload?.action==='save'&&x.payload.photo===samplePhoto));
  await ctx.localArtRun('disable');assert(!art.enabled);
  ctx.nativeArtRun({action:'inspect'});await new Promise(setImmediate);assert.equal($('nativeArtBackup').hidden,false);assert.equal($('nativeArtRows').children.length,1);
  fail=true;await ctx.artWakeRun();assert($('artWakeContinuous').disabled);assert($('artWakeThreshold').disabled);
