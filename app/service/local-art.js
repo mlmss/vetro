@@ -88,7 +88,24 @@ function maskedControl(op,body){var mask=crypto.randomBytes(4),p=Buffer.alloc(6+
 function own(id){return typeof id==='string'&&/^MY[-_]F[0-9]{1,12}$/.test(id);}
 function config(p){if(!p||typeof p.enabled!=='boolean'||(p.enabled&&!own(p.photo))||(p.photo&&!own(p.photo)))throw Error('Choose a personal photo');return {enabled:p.enabled,photo:p.photo||''};}
 function parse(s){return typeof s==='string'?JSON.parse(s):s;}
-function photos(d){var a=parse(d.content_list);if(!Array.isArray(a))throw Error('Invalid photo list');return a.filter(function(p){return p&&own(p.content_id)&&p.category_id===CATEGORY;}).slice(0,500).map(function(p){return {id:p.content_id,width:p.width,height:p.height,matte:String(p.matte_id||'').slice(0,80)};});}
+function photos(d){var a=parse(d.content_list);if(!Array.isArray(a))throw Error('Invalid photo list');return a.filter(function(p){return p&&own(p.content_id)&&p.category_id===CATEGORY;}).slice(0,500).map(function(p){var out={id:p.content_id,width:p.width,height:p.height,matte:String(p.matte_id||'').slice(0,80)};if(validMatte(p.portrait_matte_id))out.portraitMatte=p.portrait_matte_id;return out;});}
+function validMatte(v){return typeof v==='string'&&/^(?:none|[a-zA-Z0-9-]{1,40}_[a-zA-Z0-9-]{1,40})$/.test(v);}
+function portraitFor(matte,photo,options){
+    if(matte==='none')return 'none';
+    var flexible='flexible_'+matte.split('_')[1];
+    if(options.some(function(o){return o.id===flexible;}))return flexible;
+    return validMatte(photo.portraitMatte)?photo.portraitMatte:'none';
+}
+function matteRefusal(name,d){
+    // Diagnostic only for matte operations: never expose raw response payloads.
+    var code=d.error_code;
+    if(code===undefined)code=d.errorCode;
+    if(code===undefined&&d.error&&typeof d.error==='object')code=d.error.code;
+    if(code===undefined)code=d.error;
+    var str=typeof code==='number'||typeof code==='string'?String(code):'';
+    if(!/^(?:-?[0-9]{1,8}|[A-Z][A-Z_]{1,40})$/.test(str))str='unknown';
+    return Error('Art request refused: '+name+' (Samsung error '+str+')');
+}
 // Only identifiers explicitly advertised by the TV. Some versions list full IDs,
 // newer ones list the styles and colours separately.
 function matteOptions(d){
@@ -204,7 +221,7 @@ Channel.prototype.message=function(m){
     // Accept only exact post-dispatch personal photo IDs and is_shown=Yes.
     var selectionEvent=!!(p&&p.name==='select_image'&&shownEvent(d,p.photo));
     if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':'unmatched'));
-    if(p&&(match||selectionEvent)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error)p.no(Error('Art request refused'));else p.ok(d);}
+    if(p&&(match||selectionEvent)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error)p.no(p.name==='change_matte'||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
     this.event(d);
 };
 Channel.prototype.request=function(name,params,requestId){
@@ -492,7 +509,7 @@ Controller.prototype.mattes=function(){return this.run(function(request){
 });};
 Controller.prototype.changeMatte=function(photo,matte){
     var self=this;
-    if(!own(photo)||typeof matte!=='string'||! /^(?:none|[a-zA-Z0-9-]{1,40}_[a-zA-Z0-9-]{1,40})$/.test(matte))return Promise.reject(Error('Choose a personal photo and a supported matte'));
+    if(!own(photo)||!validMatte(matte))return Promise.reject(Error('Choose a personal photo and a supported matte'));
     return this.run(function(request){
         function read(){return request('get_content_list',{category_id:CATEGORY}).then(photos);}
         function verify(attempt){return self.delay(1000).then(read).then(function(list){
@@ -506,8 +523,13 @@ Controller.prototype.changeMatte=function(photo,matte){
             if(!selected)throw Error('Photo not found');
             if(selected.matte===matte)return {ok:true,photo:photo,matte:matte,photos:list};
             return request('get_matte_list').then(function(d){
-                if(!matteOptions(d).some(function(o){return o.id===matte;}))throw Error('Matte not offered by this TV');
-                return request('change_matte',{content_id:photo,matte_id:matte});
+                var options=matteOptions(d);
+                if(!options.some(function(o){return o.id===matte;}))throw Error('Matte not offered by this TV');
+                var portrait=portraitFor(matte,selected,options);
+                return request('change_matte',{content_id:photo,matte_id:matte,portrait_matte_id:portrait}).catch(function(e){
+                    if(/^Art request refused: change_matte/.test(e.message))throw Error(e.message+' [landscape='+matte+', portrait='+portrait+']');
+                    throw e;
+                });
             }).catch(function(e){if(!/Art request timed out: change_matte/.test(e.message))throw e;}).then(function(){return verify(0);});
         });
     });
@@ -532,4 +554,4 @@ Controller.prototype.uploadPhoto=function(body){
         }).then(function(list){before=list;if(list.length>=500)throw Error('Too many photos to safely verify an upload');return request.uploadPhoto(body);}).then(function(){return verify(0);});
     });
 };
-module.exports={matteOptions:matteOptions,upload:upload,Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};
+module.exports={matteOptions:matteOptions,portraitFor:portraitFor,matteRefusal:matteRefusal,upload:upload,Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};
