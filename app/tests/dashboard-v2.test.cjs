@@ -29,7 +29,8 @@ assert.match(html, /remote:\['Remapper'/);
 // Settings and controls is one page with two levels; the old pages and the Monitor group are gone
 assert.deepEqual([...html.matchAll(/<nav aria-label="TV">([\s\S]*?)<\/nav>/g)].map(m => [...m[1].matchAll(/data-tab="(\w+)"/g)].map(x => x[1])), [['apps', 'dashboard', 'cecrepair', 'tvsettings']]);
 assert.match(html, /cecrepair:\['HDMI-CEC repair'/);
-assert.match(html, /unclassified TV sensor/);
+assert.match(html, /id="qtab-art"[^>]*>Art Mode<\/button>/);
+assert.doesNotMatch(html, /id="liveSensor(?:List|Pick|Sample|Result|Status)"|unclassified TV sensor/, 'manual sensor diagnostics are not part of the everyday dashboard');
 assert.match(html, /tvsettings:\['Settings and controls'/);
 assert.doesNotMatch(html, /data-tab="(control|diagnostics)"|id="control"|id="diagnostics"|TV controls|aria-label="Monitor"/);
 assert.match(html, /data-settings-group="keys"/);
