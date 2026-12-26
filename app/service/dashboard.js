@@ -499,7 +499,7 @@ ${tunerPage.css}</style></head><body>
 <div id="quickPanel-uninstall" class="stack" role="tabpanel" aria-labelledby="qtab-uninstall" hidden><section class="quick-group" aria-labelledby="quickUninstallTitle"><h2 class="section-title" id="quickUninstallTitle">${sectionIcon('remove')}Uninstall apps that came with the TV</h2><p class="section-note">Deletes the app and frees its space. To get it back, install it again from Samsung’s Apps, where it is offered.</p>${quickPair('uninstall')}<div id="quickUninstall"><p class="section-note">Reading the TV…</p></div></section><section class="quick-group" aria-labelledby="quickKeepTitle"><h2 class="section-title" id="quickKeepTitle">${sectionIcon('disable')}Removed apps</h2><div id="quickKeep"><p class="section-note">Reading the TV…</p></div></section></div>
 <div id="quickPanel-experimental" class="stack" role="tabpanel" aria-labelledby="qtab-experimental" hidden><section class="quick-group" aria-labelledby="quickExperimentalTitle"><h2 class="section-title" id="quickExperimentalTitle">${sectionIcon('experimental')}Experimental</h2><p class="section-note">New settings, and settings that may not work on every TV. Each one turns off here.</p><div id="quickExperimental"><p class="section-note">Reading the TV…</p></div></section></div><div id="quickPanel-art" class="stack" role="tabpanel" aria-labelledby="qtab-art" hidden>
 <section class="quick-group" aria-labelledby="localArtHeading"><h2 class="section-title" id="localArtHeading">${sectionIcon('preview')}Personal photos</h2><p class="section-note">Display photos already stored on your TV. Turn on automatic restoration to show your selected photo after entering or waking in Art Mode.</p>
-<div class="field"><label for="localArtPhoto">Photo</label><div class="row"><select id="localArtPhoto" aria-label="Personal photo" disabled><option value="">Load your photos</option></select><button id="localArtReload" class="btn" type="button">Load photos</button><button id="localArtShow" class="btn" type="button" disabled>Show photo</button></div></div>
+<div class="field"><label for="localArtPhoto">Photo</label><div class="row"><select id="localArtPhoto" aria-label="Personal photo" disabled><option value="">Load your photos</option></select><button id="localArtReload" class="btn" type="button">Load photos</button><button id="localArtShow" class="btn" type="button" disabled>Show photo</button><button id="localArtDelete" class="btn" type="button" disabled>Delete photo</button></div></div>
 <details><summary>Upload photos</summary><p class="section-note">Choose .jpg or .jpeg images up to 10 MiB each. Keep Art Mode awake during import. Photos are sent only to this TV.</p><div class="row"><button id="localArtUploadMatteLoad" class="btn" type="button">Load upload matte options</button><span class="section-note">Optional; defaults to None.</span></div><div class="form-grid"><label class="field"><span>Upload matte style</span><select id="localArtUploadMatteStyle"><option value="none">None</option></select></label><label class="field"><span>Upload matte color</span><select id="localArtUploadMatteColor" disabled><option value="">Not applicable</option></select></label></div><input type="file" id="localArtFiles" accept="image/jpeg,.jpg,.jpeg" multiple aria-label="Choose photos"><div class="row"><img id="localArtPreview" alt="Selected photo preview" hidden style="max-width:180px;max-height:110px;object-fit:contain"><span id="localArtFileCount" class="section-note"></span></div><div class="row"><button type="button" class="btn" id="localArtUpload" disabled>Upload photos</button><progress id="localArtProgress" hidden max="100" value="0" aria-label="Photo upload progress"></progress></div><p id="localArtUploadStatus" class="notice" role="status" aria-live="polite"></p></details>
 <div class="row"><button id="localArtEnable" class="btn" type="button" disabled>Restore automatically</button><button id="localArtDisable" class="btn" type="button">Turn off restoration</button><button id="localArtRefresh" class="btn" type="button">Refresh status</button></div><p id="localArtStatus" role="status" aria-live="polite" class="notice">Open Art Mode to load your photos.</p>
 <details><summary>Recent activity</summary><pre id="localArtEvents" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto"></pre></details></section>
@@ -3184,7 +3184,7 @@ $('artNightStop').onclick=function(){return artWakeRun({action:'night-disable'})
 var localArtBusy=false,localArtPhotos=[],localArtSavedPhoto='',localArtPreviewUrl=null,localUploadMatteOptions=[{id:'none',style:'none',color:''}];
 function localArtButtons(){
  ['localArtReload','localArtDisable','localArtRefresh'].forEach(function(id){$(id).disabled=localArtBusy;});
- ['localArtPhoto','localArtShow','localArtEnable'].forEach(function(id){$(id).disabled=localArtBusy||!localArtPhotos.length;});
+ ['localArtPhoto','localArtShow','localArtEnable','localArtDelete'].forEach(function(id){$(id).disabled=localArtBusy||!localArtPhotos.length;});
  $('localArtUploadMatteLoad').disabled=localArtBusy;$('localArtUploadMatteStyle').disabled=localArtBusy;
  $('localArtUploadMatteColor').disabled=localArtBusy||$('localArtUploadMatteStyle').value==='none';
  $('localArtFiles').disabled=localArtBusy;$('localArtUpload').disabled=localArtBusy||!($('localArtFiles').files||[]).length;
@@ -3262,6 +3262,21 @@ function uploadPersonalPhotos(){
  return next().then(function(){$('localArtUploadStatus').textContent=done+' photo(s) imported and verified'+(choice.id!=='none'?' with '+choice.id:'')+'. Select Show photo to display one.';$('localArtFiles').value='';localArtFileSelection();},function(e){$('localArtUploadStatus').textContent=done+' imported. '+e.message+' No automatic retry.';}).finally(function(){localArtBusy=false;$('localArtProgress').hidden=true;localArtButtons();});
 }
 $('localArtFiles').onchange=localArtFileSelection;$('localArtUpload').onclick=uploadPersonalPhotos;
+function deletePersonalPhoto(){
+ if(localArtBusy)return;
+ var id=$('localArtPhoto').value;
+ if(!localArtPhotos.some(function(p){return p.id===id;}))return;
+ if(!window.confirm('Permanently delete '+id+' from this TV? Keep a copy of the original photo. This cannot be undone.'))return;
+ localArtBusy=true;localArtButtons();$('localArtStatus').textContent='Deleting selected photo…';
+ return api('/local-art',{action:'delete',photo:id,confirmed:true}).then(function(d){
+   if(!d.ok||d.photo!==id||!Array.isArray(d.photos)||d.photos.some(function(p){return p.id===id;}))throw Error('Deletion not verified. Reload photos.');
+   renderPersonalPhotos(d.photos,localArtSavedPhoto);
+   return api('/local-art').then(function(status){localArtStatus(status,false);$('localArtStatus').textContent+=' · Photo deleted and verified';});
+ },function(e){throw e;}).catch(function(e){
+   renderPersonalPhotos([],'');$('localArtStatus').textContent=e.message+' Load photos again before continuing.';
+ }).finally(function(){localArtBusy=false;localArtButtons();});
+}
+$('localArtDelete').onclick=deletePersonalPhoto;
 function localArtRun(action){
  if(localArtBusy)return;var photo=$('localArtPhoto').value;localArtBusy=true;localArtButtons();
  $('localArtStatus').textContent=action==='reload'?'Loading your photos…':action==='show'?'Displaying photo…':'Reading status…';

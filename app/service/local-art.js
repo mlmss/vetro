@@ -96,6 +96,7 @@ function portraitFor(matte,photo,options){
     if(options.some(function(o){return o.id===flexible;}))return flexible;
     return validMatte(photo.portraitMatte)?photo.portraitMatte:'none';
 }
+function mutationId(name){return name==='delete_image_list'||matteRequest(name);}
 function matteRequest(name){return name==='change_matte'||name==='get_content_matte_list';}
 function matteEvent(d,p){return !!(p&&p.name==='change_matte'&&d.event==='matte_changed'&&d.content_id===p.photo&&d.matte_id===p.matte&&!d.error&&d.stat!=='fail');}
 function matteListValue(d,photo){
@@ -225,13 +226,13 @@ Channel.prototype.message=function(m){
     if(m.event!=='d2d_service_message')return;
     var d=parse(m.data);if(!d||typeof d!=='object')return;
     var p=this.pending,match=false;
-    if(p){try{var r=parse(d.request_id);match=r&&typeof r==='object'?r.id===p.id:d.request_id===p.id;}catch(e){match=d.request_id===p.id;}if((p.name==='send_image'||matteRequest(p.name))&&d.id===p.id)match=true;}
+    if(p){try{var r=parse(d.request_id);match=r&&typeof r==='object'?r.id===p.id:d.request_id===p.id;}catch(e){match=d.request_id===p.id;}if((p.name==='send_image'||mutationId(p.name))&&d.id===p.id)match=true;}
     // image_selected is often an asynchronous broadcast without request_id.
     // Accept only exact post-dispatch personal photo IDs and is_shown=Yes.
     var selectionEvent=!!(p&&p.name==='select_image'&&shownEvent(d,p.photo));
     var changed=matteEvent(d,p);
     if(this.trace)this.record('reply:'+String(d.event||'unknown')+':'+(match?'matched':selectionEvent?'selection-event':changed?'matte-event':'unmatched'));
-    if(p&&(match||selectionEvent||changed)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error||(matteRequest(p.name)&&d.stat==='fail'))p.no(matteRequest(p.name)||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
+    if(p&&(match||selectionEvent||changed)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error||(mutationId(p.name)&&d.stat==='fail'))p.no(matteRequest(p.name)||p.name==='get_matte_list'?matteRefusal(p.name,d):Error('Art request refused'));else p.ok(d);}
     this.event(d);
 };
 Channel.prototype.request=function(name,params,requestId){
@@ -239,8 +240,8 @@ Channel.prototype.request=function(name,params,requestId){
         if(self.closed||self.pending)throw Error('Art channel busy or closed');
         if(!self.hostId)throw Error('No distinct Art host'+self.diagnostic());
         return new Promise(function(ok,no){
-            var id=requestId||(matteRequest(name)?upload.newId():'vetro-'+crypto.randomBytes(12).toString('hex')),data=Object.assign({request:name},params||{},{id:id});
-            if(matteRequest(name))data.request_id=id;
+            var id=requestId||(mutationId(name)?upload.newId():'vetro-'+crypto.randomBytes(12).toString('hex')),data=Object.assign({request:name},params||{},{id:id});
+            if(mutationId(name))data.request_id=id;
             self.record('sent:'+name);var timer=setTimeout(function(){self.pending=null;no(Error('Art request timed out: '+name+self.diagnostic()));},REQUEST_TIMEOUT);
             self.pending={id:id,name:name,photo:(name==='select_image'||name==='change_matte')&&params?params.content_id:null,matte:name==='change_matte'&&params?params.matte_id:null,ok:ok,no:no,timer:timer};
             try{self.socket.write(remote.encodeFrame(JSON.stringify({method:'ms.channel.emit',params:{event:'art_app_request',to:self.hostId,data:JSON.stringify(data)}})));}catch(e){clearTimeout(timer);self.pending=null;no(e);}
@@ -343,6 +344,7 @@ Controller.prototype.stop=function(){this.active=false;this.gen++;clearTimeout(t
 Controller.prototype.cancel=function(){var op=this.operation;if(op){op.cancelled=true;if(op.channel)op.channel.close();}this.connected=false;};
 Controller.prototype.schedule=function(ms){var self=this;clearTimeout(this.timer);if(!this.active||(!this.saved.enabled&&!this.busy))return;this.timer=setTimeout(function(){self.timer=null;self.tick();},ms);if(this.timer.unref)this.timer.unref();};
 Controller.prototype.save=function(p){
+    if(this.deleting)throw Error('Wait for the photo deletion to finish');
     var next=config(p);atomic.write(fs,this.file,JSON.stringify(next),{mode:384});this.stop();this.saved=next;this.note=next.enabled?'Waiting for native Art Mode transition':'Disabled';this.start();return this.status();
 };
 Controller.prototype.checkMsf=function(state,previous,gen){
@@ -557,6 +559,53 @@ Controller.prototype.changeMatte=function(photo,matte){
             }).catch(function(e){if(!/Art request timed out: change_matte/.test(e.message))throw e;response='timeout';}).then(function(){return verify(0);});
         });
     });
+};
+// Destructive operations use a complete, unambiguous personal list, never a truncated UI list.
+function deletionList(d){
+    var a=parse(d.content_list);
+    if(!Array.isArray(a)||a.length>500||a.some(function(p){return !p||!own(p.content_id)||p.category_id!==CATEGORY;}))throw Error('Cannot safely verify the personal photo list');
+    var list=photos(d);
+    if(list.some(function(p,i){return list.findIndex(function(q){return q.id===p.id;})!==i;}))throw Error('Ambiguous personal photo list');
+    return list;
+}
+Controller.prototype.deletePhoto=function(id){
+    var self=this;
+    if(!own(id))return Promise.reject(Error('Only a single personal photo can be deleted'));
+    if(this.deleting)return Promise.reject(Error('Photo deletion already in progress'));
+    this.deleting=true;
+    return this.run(function(request){
+        var before;
+        function read(){return request('get_content_list',{category_id:CATEGORY}).then(deletionList);}
+        function verify(attempt){return self.delay(1000).then(read).then(function(list){
+            if(before.some(function(p){return p.id!==id&&!list.some(function(q){return q.id===p.id;});}))throw Error('Other photos changed during deletion. Reload photos and check the list.');
+            if(!list.some(function(p){return p.id===id;}))return {ok:true,photo:id,photos:list,verification:'fresh personal photo list'};
+            if(attempt<2)return verify(attempt+1);
+            throw Error('Deletion could not be verified. Reload photos before trying again.');
+        });}
+        return read().then(function(list){
+            before=list;
+            if(!list.some(function(p){return p.id===id;}))throw Error('Photo not found. Reload photos.');
+            if(self.saved.enabled&&self.saved.photo===id)throw Error('Choose a different restoration photo or turn off restoration first');
+            return request('get_current_artwork');
+        }).then(function(d){
+            var shown=d&&d.content_id;
+            if(typeof shown!=='string'||!/^[-_A-Za-z0-9]{1,128}$/.test(shown))throw Error('Current artwork is unknown; no photo deleted');
+            if(shown===id)throw Error('Show a different photo before deleting the current one');
+            // A disabled, retained choice must not become a stale restoration target.
+            if(self.saved.photo===id){
+                atomic.write(fs,self.file+'.pre-delete',JSON.stringify(self.saved),{mode:384});
+                var cleared={enabled:false,photo:''};
+                atomic.write(fs,self.file,JSON.stringify(cleared),{mode:384});
+                self.saved=cleared;
+            }
+            return request('delete_image_list',{content_id_list:[{content_id:id}]}).catch(function(e){
+                if(!/Art request timed out: delete_image_list/.test(e.message))throw e;
+                // The native write may have succeeded. Read back; never resend it.
+            }).then(function(){return verify(0);}).catch(function(e){
+                throw Error(e.message+' No automatic retry. Reload photos.');
+            });
+        });
+    }).finally(function(){self.deleting=false;});
 };
 Controller.prototype.uploadPhoto=function(body,matte){
     var self=this,dimensions;matte=matte===undefined?'none':matte;

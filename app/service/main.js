@@ -1830,6 +1830,7 @@ var server = http.createServer(function (req, res) {
                 if(p.action==='save')return localArt.save(p);
                 if(p.action==='inspect')return localArt.inspect();
                 if(p.action==='show')return localArt.show(p.photo);
+                if(p.action==='delete'){if(artUploadBusy)throw Error('Photo upload in progress');return localArt.deletePhoto(p.photo);}
                 if(p.action==='mattes')return localArt.mattes();
                 if(p.action==='matte')return localArt.changeMatte(p.photo,p.matte);
                 throw Error('Invalid personal Art action');

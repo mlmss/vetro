@@ -30,6 +30,7 @@ const night={enabled:true,threshold:1,delaySeconds:60,note:'Light above night th
 let wake={enabled:true,continuous:true,threshold:0,saved:{threshold:0,night},night,state:'awake',armed:true,sensor:{light:2,motion:1},note:'Armed; Art awake'};
 let art={enabled:true,photo:samplePhoto,note:'Requested photo reported shown by Art event',msfRecovery:{note:'Watching MSF generation'},events:[{time:'2026-01-01',event:'Art wake detected'}]};
 let native={settings:[{item:'motion_timer',value:'30',values:['off','5','30'],writable:true}],backup:{motion_timer:{original:'30',previous:'5'}}};
+let confirmDelete=true,deletedPhoto=false;
 let fail=false,matte='modernthin_polar';
 const api=async(path,payload)=>{
  calls.push({path,payload});
@@ -41,7 +42,8 @@ const api=async(path,payload)=>{
   return wake;
  }
  if(path==='/local-art'){
-  if(payload?.action==='inspect')return {photos:[{id:samplePhoto,matte}]};
+  if(payload?.action==='inspect')return {photos:deletedPhoto?[]:[{id:samplePhoto,matte}]};
+  if(payload?.action==='delete'){deletedPhoto=true;return {ok:true,photo:payload.photo,photos:[]};}
   if(payload?.action==='mattes')return {options:[{id:'none',style:'none',color:''},{id:'modernthin_polar',style:'modernthin',color:'polar'},{id:'modernthin_black',style:'modernthin',color:'black'}]};
   if(payload?.action==='matte'){matte=payload.matte;return {ok:true,photo:samplePhoto,matte,photos:[{id:samplePhoto,matte}]};}
   if(payload?.action==='disable')art.enabled=false;
@@ -58,7 +60,7 @@ class XHR {
  setRequestHeader(k,v){uploadHeader[k]=v;}
  send(){uploadCount++;this.status=200;this.responseText=JSON.stringify({ok:true,photo:samplePhoto,photos:[{id:samplePhoto,matte:matteMismatch?'none':'modernthin_black'}],matteVerified:!matteMismatch,actualMatte:matteMismatch?'none':'modernthin_black'});this.onload();}
 }
-const ctx={$,api,XMLHttpRequest:XHR,document:{createElement:()=>new Element()},window:{confirm:()=>true},Promise,console};
+const ctx={$,api,XMLHttpRequest:XHR,document:{createElement:()=>new Element()},window:{confirm:()=>confirmDelete},Promise,console};
 vm.createContext(ctx);
 vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUpdate=loadUpdate();')),ctx);
 (async()=>{
@@ -84,6 +86,8 @@ vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUp
  await ctx.localArtRun('show');assert(calls.some(x=>x.payload?.action==='show'&&x.payload.photo===samplePhoto));
  await ctx.localArtRun('enable');assert(calls.some(x=>x.payload?.action==='save'&&x.payload.photo===samplePhoto));
  await ctx.localArtRun('disable');assert(!art.enabled);
+ confirmDelete=false;await $('localArtDelete').onclick();assert(!calls.some(x=>x.payload?.action==='delete'));
+ confirmDelete=true;await $('localArtDelete').onclick();assert(calls.some(x=>x.payload?.action==='delete'&&x.payload.photo===samplePhoto&&x.payload.confirmed===true));assert($('localArtDelete').disabled);assert.match($('localArtStatus').textContent,/Photo deleted and verified/);
  ctx.nativeArtRun({action:'inspect'});await new Promise(setImmediate);assert.equal($('nativeArtBackup').hidden,false);assert.equal($('nativeArtRows').children.length,1);
  fail=true;await ctx.artWakeRun();assert($('artWakeContinuous').disabled);assert($('artWakeThreshold').disabled);
  assert(!calls.some(x=>x.path==='/live-sensors'||x.payload?.dry===true||x.payload?.continuous===false));
