@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('assert').strict, EventEmitter=require('events');
-const upload=require('../service/art-upload.js'), {Controller,Channel}=require('../service/local-art.js');
+const {upload,Controller,Channel}=require('../service/local-art.js');
 const b=Buffer.from('ffd8ffc0000b0808700f0001011100ffda0008010100003f0001ffd9','hex');
 assert.deepEqual(upload.jpeg(b),{width:3840,height:2160});
 assert.throws(()=>upload.jpeg(Buffer.from('not image')));
