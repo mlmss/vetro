@@ -81,6 +81,7 @@ var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
 function readPhotoNative(guard){
     return agentExecute(artWakeModule.READ,12000,guard).then(function(r){return artWakeModule.photoState(r);});
 }
+var artUpload=require('./art-upload.js'),artUploadBusy=false;
 var localArt=new (require('./local-art.js').Controller)({
     file:'/opt/usr/home/owner/share/vetro-local-art-v078.json',
     legacyFile:'/opt/usr/home/owner/share/vetro-local-art.json',
@@ -687,7 +688,7 @@ function handleUpdate(req, res, apply) {
     }, 8 * 1024 * 1024);
 }
 
-function readBody(req, cb, maxBytes) {
+function readBody(req, cb, maxBytes, binary) {
     maxBytes = maxBytes || 65536;
     var chunks = [], size = 0, finished = false;
     var timer = setTimeout(function () { fail('request body timeout', 408); }, 10000);
@@ -711,7 +712,7 @@ function readBody(req, cb, maxBytes) {
         chunks.push(c);
     });
     req.on('end', function () {
-        if (!finished) finish(Buffer.concat(chunks).toString('utf8'));
+        if (!finished) { var buffer=Buffer.concat(chunks);finish(binary?buffer:buffer.toString('utf8')); }
     });
     req.on('error', function () { fail('bad request body', 400); });
     req.on('aborted', function () { fail('request aborted', 400); });
@@ -1805,6 +1806,22 @@ var server = http.createServer(function (req, res) {
             if(artWake.enabled)return serveJson(res,{error:'Stop Art wake recovery before sensor diagnostics'},409);
             liveSensorProbe.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
+        if (url === '/local-art/upload') {
+            var h=req.headers||{},size=Number(h['content-length']);
+            if(h['x-vetro-art-upload']!=='1'||h['content-type']!=='image/jpeg')return serveJson(res,{error:'Explicit JPEG upload required'},400);
+            if(!Number.isInteger(size)||size<=0||size>artUpload.MAX_BYTES)return serveJson(res,{error:'JPEG must be at most 10 MiB'},413);
+            if(artUploadBusy||localArt.busy||nativeArtSettings.busy)return serveJson(res,{error:'Art operation already in progress'},409);
+            artUploadBusy=true;
+            return readBody(req,function(body,err){
+                function finish(d,status){artUploadBusy=false;serveJson(res,d,status);}
+                if(err)return finish({error:err.message},err.statusCode||400);
+                if(body.length!==size)return finish({error:'Incomplete JPEG upload'},400);
+                Promise.resolve().then(function(){
+                    localArt.setAddress(req.socket&&req.socket.localAddress,PORT);
+                    return localArt.uploadPhoto(body);
+                }).then(function(d){finish(d);},function(e){finish({error:e.message},409);});
+            },artUpload.MAX_BYTES,true);
+        }
         if (url === '/local-art') return readJsonBody(req,res,function(p){
             localArt.setAddress(req.socket&&req.socket.localAddress,PORT);
             Promise.resolve().then(function(){

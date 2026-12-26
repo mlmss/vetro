@@ -2,6 +2,7 @@
 // Experimental local Frame control. No Samsung account, cloud, shell or sensor writes.
 var fs=require('fs'),tls=require('tls'),crypto=require('crypto'),os=require('os'),net=require('net');
 var atomic=require('./atomic-file.js'), remote=require('./samsung-remote.js');
+var upload=require('./art-upload.js');
 var frameLimit=1024*1024, CATEGORY='MY-C0002', WINDOW=10000, REQUEST_TIMEOUT=20000;
 // Use only addresses actually assigned to this TV; never take a remote host from a request.
 function localHost(hint,interfaces){
@@ -57,7 +58,7 @@ function Channel(onEvent,onClose,opts){
 Channel.prototype.record=function(e){if(typeof e==='string'&&/^[a-zA-Z0-9._: -]{1,100}$/.test(e)){this.trace.push(e);if(this.trace.length>12)this.trace.shift();}};
 Channel.prototype.diagnostic=function(){return ' ['+(this.host==='127.0.0.1'?'loopback':'own LAN')+'; '+(this.trace.join(', ')||'no events')+']';};
 Channel.prototype.close=function(e){
-    if(this.closed)return;this.closed=true;clearTimeout(this.timer);clearTimeout(this.readyTimer);
+    if(this.closed)return;this.closed=true;if(this.uploadSocket)this.uploadSocket.destroy();clearTimeout(this.timer);clearTimeout(this.readyTimer);
     var error=e||Error('Art channel stopped');
     if(!this.ready)this.openNO(error);
     if(this.pending){clearTimeout(this.pending.timer);this.pending.no(error);this.pending=null;}
@@ -105,7 +106,7 @@ Channel.prototype.message=function(m){
     if(m.event!=='d2d_service_message')return;
     var d=parse(m.data);if(!d||typeof d!=='object')return;
     var p=this.pending,match=false;
-    if(p){try{var r=parse(d.request_id);match=r&&typeof r==='object'?r.id===p.id:d.request_id===p.id;}catch(e){match=d.request_id===p.id;}}
+    if(p){try{var r=parse(d.request_id);match=r&&typeof r==='object'?r.id===p.id:d.request_id===p.id;}catch(e){match=d.request_id===p.id;}if(p.name==='send_image'&&d.id===p.id)match=true;}
     // image_selected is often an asynchronous broadcast without request_id.
     // Accept only exact post-dispatch personal photo IDs and is_shown=Yes.
     var selectionEvent=!!(p&&p.name==='select_image'&&shownEvent(d,p.photo));
@@ -113,16 +114,23 @@ Channel.prototype.message=function(m){
     if(p&&(match||selectionEvent)){clearTimeout(p.timer);this.pending=null;if(d.event==='error'||d.error)p.no(Error('Art request refused'));else p.ok(d);}
     this.event(d);
 };
-Channel.prototype.request=function(name,params){
+Channel.prototype.request=function(name,params,requestId){
     var self=this;return this.wait.then(function(){
         if(self.closed||self.pending)throw Error('Art channel busy or closed');
         if(!self.hostId)throw Error('No distinct Art host'+self.diagnostic());
         return new Promise(function(ok,no){
-            var id='vetro-'+crypto.randomBytes(12).toString('hex'),data=Object.assign({request:name},params||{},{id:id});
+            var id=requestId||'vetro-'+crypto.randomBytes(12).toString('hex'),data=Object.assign({request:name},params||{},{id:id});
             self.record('sent:'+name);var timer=setTimeout(function(){self.pending=null;no(Error('Art request timed out: '+name+self.diagnostic()));},REQUEST_TIMEOUT);
             self.pending={id:id,name:name,photo:name==='select_image'&&params?params.content_id:null,ok:ok,no:no,timer:timer};
             try{self.socket.write(remote.encodeFrame(JSON.stringify({method:'ms.channel.emit',params:{event:'art_app_request',to:self.hostId,data:JSON.stringify(data)}})));}catch(e){clearTimeout(timer);self.pending=null;no(e);}
         });
+    });
+};
+Channel.prototype.uploadPhoto=function(body,guard){
+    var self=this,id=upload.newId(),connectionId=crypto.randomBytes(4).readUInt32BE(0);
+    return this.request('send_image',upload.prepare(body,id,connectionId),id).then(function(d){
+        if(self.closed||!guard())throw Error('Art upload cancelled before transfer');
+        return upload.transfer(self,d,body,guard);
     });
 };
 function select(c,id){if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return c.request('select_image',{content_id:id,category_id:CATEGORY,show:true});}
@@ -302,6 +310,11 @@ Controller.prototype.run=function(fn){
         if(name==='select_image')op.selection={id:params.content_id,shown:false};
         return op.channel.request(name,params);
     });}
+    request.uploadPhoto=function(body){return awake().then(function(){
+        if(!live())throw Error('Art upload cancelled');
+        op.uploading=true;return op.channel.uploadPhoto(body,live);
+    });};
+    request.uploadedIds=function(){return (op.added||[]).slice();};
     request.proof=function(id){return !!(live()&&op.selection&&op.selection.id===id&&op.selection.shown);};
     function finish(){if(op.channel)op.channel.close();if(self.operation===op){self.operation=null;self.connected=false;self.busy=false;if(self.active&&self.saved.enabled)self.schedule(0);}}
     if(this.active&&!this.timer&&!this.sampling)this.schedule(2500);
@@ -312,6 +325,7 @@ Controller.prototype.run=function(fn){
             if(d.event==='go_to_standby'){self.log('Art event: go_to_standby');self.cancel();return;}
             if(d.event==='art_mode_changed')self.log('Art event: mode '+(d.status==='on'?'on':d.status==='off'?'off':'unknown'));
             if(d.event==='wakeup')self.log('Art event: wakeup');
+            if(op.uploading&&d.event==='image_added'&&own(d.content_id)){op.added=op.added||[];if(op.added.length<20)op.added.push(d.content_id);}
             if(d.event==='image_selected'){
                 if(op.selection){
                     if(shownEvent(d,op.selection.id))op.selection.shown=true;
@@ -380,4 +394,24 @@ Controller.prototype.inspect=function(){return this.run(function(request){
     var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return r;});
 });};
 Controller.prototype.show=function(id){var self=this;if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(request){return request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return selectVerified(request,id,self.delay);});});};
+Controller.prototype.uploadPhoto=function(body){
+    var self=this,dimensions;
+    try{dimensions=upload.jpeg(body);}catch(e){return Promise.reject(e);}
+    return this.run(function(request){
+        var before;
+        function read(){return request('get_content_list',{category_id:CATEGORY}).then(photos);}
+        function verify(attempt){return self.delay(2000).then(read).then(function(list){
+            var added=list.filter(function(p){return !before.some(function(old){return old.id===p.id;});});
+            var matching=added.filter(function(p){return upload.matches(p,dimensions);});
+            var reported=matching.filter(function(p){return request.uploadedIds().indexOf(p.id)>=0;});
+            if(reported.length===1)return {ok:true,photo:reported[0].id,photos:list,verification:'image_added and list'};
+            if(added.length===1&&matching.length===1)return {ok:true,photo:matching[0].id,photos:list,verification:'new personal photo in list'};
+            if(attempt<2)return verify(attempt+1);
+            throw Error('Upload could not be verified. Reload photos before trying again.');
+        });}
+        return request('get_artmode_status').then(function(d){
+            if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return read();
+        }).then(function(list){before=list;if(list.length>=500)throw Error('Too many photos to safely verify an upload');return request.uploadPhoto(body);}).then(function(){return verify(0);});
+    });
+};
 module.exports={Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};

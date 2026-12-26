@@ -1,4 +1,4 @@
-name: Art Mode dashboard and Network Monitor preview
+name: Art Mode photo upload preview
 on:
   push:
     branches: [feature/v078-art-wake-recovery]
@@ -33,18 +33,19 @@ jobs:
           node app/tests/network-monitor.test.cjs
           node app/tests/local-art.test.cjs
           node app/tests/art-dashboard.test.cjs
+          node app/tests/art-upload.test.cjs
           node -e "const h=require('./app/service/dashboard.js')();new Function(h.slice(h.indexOf('<script>')+8,h.lastIndexOf('</script>')))"
       - name: Package unsigned WGT for Apps2Samsung
         env:
           VETRO_PORT: '8199'
           VETRO_SOURCE_REVISION: ${{ github.sha }}
         run: |
-          node -e "require('fs').writeFileSync('Vetro-0.7.8-Art-Mode-Dashboard-Port8199.wgt',require('./app/build.cjs').zip(require('./rooting/build.cjs').collectIntegration()))"
-          unzip -t Vetro-0.7.8-Art-Mode-Dashboard-Port8199.wgt
-          unzip -l Vetro-0.7.8-Art-Mode-Dashboard-Port8199.wgt | grep SensorProbe.dll
-          sha256sum Vetro-0.7.8-Art-Mode-Dashboard-Port8199.wgt
+          node -e "require('fs').writeFileSync('Vetro-0.7.8-Art-Photo-Upload-Port8199.wgt',require('./app/build.cjs').zip(require('./rooting/build.cjs').collectIntegration()))"
+          unzip -t Vetro-0.7.8-Art-Photo-Upload-Port8199.wgt
+          unzip -l Vetro-0.7.8-Art-Photo-Upload-Port8199.wgt | grep SensorProbe.dll
+          sha256sum Vetro-0.7.8-Art-Photo-Upload-Port8199.wgt
       - uses: actions/upload-artifact@v4
         with:
-          name: Vetro-0.7.8-Art-Mode-Dashboard-Port8199
-          path: Vetro-0.7.8-Art-Mode-Dashboard-Port8199.wgt
+          name: Vetro-0.7.8-Art-Photo-Upload-Port8199
+          path: Vetro-0.7.8-Art-Photo-Upload-Port8199.wgt
           retention-days: 30
