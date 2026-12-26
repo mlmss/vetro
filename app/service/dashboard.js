@@ -500,7 +500,7 @@ ${tunerPage.css}</style></head><body>
 <div id="quickPanel-experimental" class="stack" role="tabpanel" aria-labelledby="qtab-experimental" hidden><section class="quick-group" aria-labelledby="quickExperimentalTitle"><h2 class="section-title" id="quickExperimentalTitle">${sectionIcon('experimental')}Experimental</h2><p class="section-note">New settings, and settings that may not work on every TV. Each one turns off here.</p><div id="quickExperimental"><p class="section-note">Reading the TV…</p></div></section></div><div id="quickPanel-art" class="stack" role="tabpanel" aria-labelledby="qtab-art" hidden>
 <section class="quick-group" aria-labelledby="localArtHeading"><h2 class="section-title" id="localArtHeading">${sectionIcon('preview')}Personal photos</h2><p class="section-note">Display photos already stored on your TV. Turn on automatic restoration to show your selected photo after entering or waking in Art Mode.</p>
 <div class="field"><label for="localArtPhoto">Photo</label><div class="row"><select id="localArtPhoto" aria-label="Personal photo" disabled><option value="">Load your photos</option></select><button id="localArtReload" class="btn" type="button">Load photos</button><button id="localArtShow" class="btn" type="button" disabled>Show photo</button></div></div>
-<details><summary>Upload photos</summary><p class="section-note">Choose .jpg or .jpeg images up to 10 MiB each. Keep Art Mode awake during import. Photos are sent only to this TV.</p><input type="file" id="localArtFiles" accept="image/jpeg,.jpg,.jpeg" multiple aria-label="Choose photos"><div class="row"><img id="localArtPreview" alt="Selected photo preview" hidden style="max-width:180px;max-height:110px;object-fit:contain"><span id="localArtFileCount" class="section-note"></span></div><div class="row"><button type="button" class="btn" id="localArtUpload" disabled>Upload photos</button><progress id="localArtProgress" hidden max="100" value="0" aria-label="Photo upload progress"></progress></div><p id="localArtUploadStatus" class="notice" role="status" aria-live="polite"></p></details>
+<details><summary>Matte (passepartout)</summary><div class="row"><button id="localArtMatteLoad" class="btn" type="button" disabled>Load matte options</button><span id="localArtMatteCurrent" class="section-note">Select a photo first.</span></div><div class="form-grid"><label class="field"><span>Style</span><select id="localArtMatteStyle" disabled></select></label><label class="field"><span>Color</span><select id="localArtMatteColor" disabled></select></label></div><button id="localArtMatteApply" class="btn" type="button" disabled>Apply matte</button><p id="localArtMatteStatus" role="status" aria-live="polite" class="notice"></p></details><details><summary>Upload photos</summary><p class="section-note">Choose .jpg or .jpeg images up to 10 MiB each. Keep Art Mode awake during import. Photos are sent only to this TV.</p><input type="file" id="localArtFiles" accept="image/jpeg,.jpg,.jpeg" multiple aria-label="Choose photos"><div class="row"><img id="localArtPreview" alt="Selected photo preview" hidden style="max-width:180px;max-height:110px;object-fit:contain"><span id="localArtFileCount" class="section-note"></span></div><div class="row"><button type="button" class="btn" id="localArtUpload" disabled>Upload photos</button><progress id="localArtProgress" hidden max="100" value="0" aria-label="Photo upload progress"></progress></div><p id="localArtUploadStatus" class="notice" role="status" aria-live="polite"></p></details>
 <div class="row"><button id="localArtEnable" class="btn" type="button" disabled>Restore automatically</button><button id="localArtDisable" class="btn" type="button">Turn off restoration</button><button id="localArtRefresh" class="btn" type="button">Refresh status</button></div><p id="localArtStatus" role="status" aria-live="polite" class="notice">Open Art Mode to load your photos.</p>
 <details><summary>Recent activity</summary><pre id="localArtEvents" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto"></pre></details></section>
 <section class="quick-group" aria-labelledby="nativeArtHeading"><h2 class="section-title" id="nativeArtHeading">${sectionIcon('sliders')}Display and motion</h2><p class="section-note">Open Art Mode on the TV to read or change its native settings.</p><button type="button" class="btn" id="nativeArtRefresh">Read settings</button><div id="nativeArtRows"></div><p id="nativeArtStatus" role="status" aria-live="polite" class="notice">Settings not yet loaded.</p><details id="nativeArtBackup" hidden><summary>Saved previous values</summary><div id="nativeArtBackupRows"></div></details></section>
@@ -3181,10 +3181,11 @@ function startArtWake(){
  if(window.confirm('Enable automatic wake and save these settings on the TV? Make sure Art Mode is awake. Turning off with the physical remote pauses automatic wake.'))return artWakeRun({action:'start',threshold:t,dry:false,daily:true,night:n,continuous:true,confirmed:true});
 }
 $('artNightStop').onclick=function(){return artWakeRun({action:'night-disable'});};$('artWakeContinuous').onclick=startArtWake;$('artWakeStop').onclick=function(){return artWakeRun({action:'stop'});};$('artWakeRefresh').onclick=function(){return artWakeRun();};
-var localArtBusy=false,localArtPhotos=[],localArtSavedPhoto='',localArtPreviewUrl=null;
+var localArtBusy=false,localArtPhotos=[],localArtSavedPhoto='',localArtPreviewUrl=null,localArtMatteOptions=[];
 function localArtButtons(){
  ['localArtReload','localArtDisable','localArtRefresh'].forEach(function(id){$(id).disabled=localArtBusy;});
  ['localArtPhoto','localArtShow','localArtEnable'].forEach(function(id){$(id).disabled=localArtBusy||!localArtPhotos.length;});
+ localArtMatteButtons();
  $('localArtFiles').disabled=localArtBusy;$('localArtUpload').disabled=localArtBusy||!($('localArtFiles').files||[]).length;
 }
 function localArtStatus(d,choose){
@@ -3193,14 +3194,54 @@ function localArtStatus(d,choose){
  var msf=d.msfRecovery&&d.msfRecovery.note,connection=msf==='Watching MSF generation'||msf==='Art host available'?'Art connection monitored':msf;
  $('localArtStatus').textContent=(d.enabled?'Automatic restoration on':'Automatic restoration off')+' · '+(d.photo||'No photo selected')+' · '+note+(d.enabled&&connection?' · '+connection:'')+(d.storeError?' · '+d.storeError:'');
  $('localArtEvents').textContent=(d.events||[]).map(function(x){return x.time+' '+x.event;}).join('\\n');
- if(choose&&localArtPhotos.some(function(p){return p.id===d.photo;}))$('localArtPhoto').value=d.photo;
+ if(choose&&localArtPhotos.some(function(p){return p.id===d.photo;})){$('localArtPhoto').value=d.photo;syncLocalMatte();}
 }
 function renderPersonalPhotos(list,preferred){
  localArtPhotos=list||[];var pick=$('localArtPhoto');pick.textContent='';
  if(!localArtPhotos.length){var empty=document.createElement('option');empty.value='';empty.textContent='No personal photos found';pick.appendChild(empty);}
  localArtPhotos.forEach(function(p){var o=document.createElement('option');o.value=p.id;o.textContent=p.id+(p.matte?' · '+p.matte:'');pick.appendChild(o);});
  if(localArtPhotos.some(function(p){return p.id===preferred;}))pick.value=preferred;
+ syncLocalMatte();
 }
+function matteLabel(v){
+ var names={none:'None',modernthin:'Modern thin',modernwide:'Modern wide',modern:'Modern',flexible:'Flexible',shadowbox:'Shadow box',polar:'Polar (white)',black:'Black'};
+ return names[v]||v.charAt(0).toUpperCase()+v.slice(1).replace(/-/g,' ');
+}
+function localMattePhoto(){var id=$('localArtPhoto').value;return localArtPhotos.find(function(p){return p.id===id;});}
+function localMatteChoice(){var style=$('localArtMatteStyle').value,color=$('localArtMatteColor').value;return localArtMatteOptions.find(function(o){return o.style===style&&o.color===color;});}
+function localArtMatteButtons(){
+ var photo=localMattePhoto(),choice=localMatteChoice(),ready=!!photo&&localArtMatteOptions.length>0;
+ $('localArtMatteLoad').disabled=localArtBusy||!photo;
+ $('localArtMatteStyle').disabled=localArtBusy||!ready;
+ $('localArtMatteColor').disabled=localArtBusy||!ready||$('localArtMatteStyle').value==='none';
+ $('localArtMatteApply').disabled=localArtBusy||!ready||!choice||choice.id===photo.matte;
+}
+function matteSelect(select,values,preferred){
+ select.textContent='';values.forEach(function(v){var o=document.createElement('option');o.value=v;o.textContent=v?matteLabel(v):'Not applicable';select.appendChild(o);});
+ if(values.indexOf(preferred)>=0)select.value=preferred;
+ else if(values.length)select.value=values[0];
+}
+function matteColors(preferred){
+ var style=$('localArtMatteStyle').value;var colors=localArtMatteOptions.filter(function(o){return o.style===style;}).map(function(o){return o.color;});
+ matteSelect($('localArtMatteColor'),colors,preferred);localArtMatteButtons();
+}
+function syncLocalMatte(){
+ var photo=localMattePhoto(),current=photo&&localArtMatteOptions.find(function(o){return o.id===photo.matte;}),styles=[];
+ $('localArtMatteCurrent').textContent=photo?'Current: '+(photo.matte||'unknown'):'Select a photo first.';
+ localArtMatteOptions.forEach(function(o){if(styles.indexOf(o.style)<0)styles.push(o.style);});
+ matteSelect($('localArtMatteStyle'),styles,current&&current.style);matteColors(current&&current.color);
+}
+function localArtMatteRun(apply){
+ if(localArtBusy)return;
+ var photo=localMattePhoto(),choice=localMatteChoice();if(!photo||apply&&(!choice||choice.id===photo.matte))return;
+ localArtBusy=true;localArtButtons();$('localArtMatteStatus').textContent=apply?'Changing matte…':'Loading options from the TV…';
+ return api('/local-art',apply?{action:'matte',photo:photo.id,matte:choice.id,confirmed:true}:{action:'mattes',confirmed:true}).then(function(d){
+  if(apply){renderPersonalPhotos(d.photos,photo.id);$('localArtMatteStatus').textContent='Matte saved and verified. Use Show photo to display it.';}
+  else{localArtMatteOptions=d.options||[];syncLocalMatte();$('localArtMatteStatus').textContent='Choose a style and color.';}
+ },function(e){$('localArtMatteStatus').textContent=e.message;}).finally(function(){localArtBusy=false;localArtButtons();});
+}
+$('localArtPhoto').onchange=syncLocalMatte;$('localArtMatteStyle').onchange=function(){matteColors();};$('localArtMatteColor').onchange=localArtMatteButtons;
+$('localArtMatteLoad').onclick=function(){return localArtMatteRun(false);};$('localArtMatteApply').onclick=function(){return localArtMatteRun(true);};
 function localArtFileSelection(){
  var files=$('localArtFiles').files||[],preview=$('localArtPreview');
  if(localArtPreviewUrl){URL.revokeObjectURL(localArtPreviewUrl);localArtPreviewUrl=null;}

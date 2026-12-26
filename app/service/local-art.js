@@ -89,6 +89,28 @@ function own(id){return typeof id==='string'&&/^MY[-_]F[0-9]{1,12}$/.test(id);}
 function config(p){if(!p||typeof p.enabled!=='boolean'||(p.enabled&&!own(p.photo))||(p.photo&&!own(p.photo)))throw Error('Choose a personal photo');return {enabled:p.enabled,photo:p.photo||''};}
 function parse(s){return typeof s==='string'?JSON.parse(s):s;}
 function photos(d){var a=parse(d.content_list);if(!Array.isArray(a))throw Error('Invalid photo list');return a.filter(function(p){return p&&own(p.content_id)&&p.category_id===CATEGORY;}).slice(0,500).map(function(p){return {id:p.content_id,width:p.width,height:p.height,matte:String(p.matte_id||'').slice(0,80)};});}
+// Only identifiers explicitly advertised by the TV. Some versions list full IDs,
+// newer ones list the styles and colours separately.
+function matteOptions(d){
+    function list(value){var a=parse(value);return Array.isArray(a)?a.slice(0,100):[];}
+    function id(v,fields){
+        if(v&&typeof v==='object'){for(var i=0;i<fields.length;i++)if(typeof v[fields[i]]==='string'){v=v[fields[i]];break;}}
+        return typeof v==='string'&&/^[a-zA-Z0-9-]{1,40}(?:_[a-zA-Z0-9-]{1,40})?$/.test(v)?v:'';
+    }
+    var types=list(d.matte_type_list||d.matte_list||d.matte_types).map(function(v){return id(v,['matte_type','matte_type_id','matte_id','type','id','name']);}).filter(Boolean);
+    var colors=list(d.matte_color_list).map(function(v){return id(v,['color','matte_color','color_id','id','name']);}).filter(function(v){return v&&v.indexOf('_')<0;});
+    var out=[],seen={};
+    function add(style,color){
+        var value=style==='none'?'none':style+'_'+color;
+        if(!seen[value]&&out.length<500){seen[value]=true;out.push({id:value,style:style,color:color});}
+    }
+    types.forEach(function(t){
+        if(t==='none'){add('none','');return;}
+        var p=t.split('_');if(p.length===2)add(p[0],p[1]);else colors.forEach(function(c){add(t,c);});
+    });
+    if(!out.length)throw Error('TV matte options could not be read');
+    add('none','');return out;
+}
 function settings(d){var a=parse(d.data);if(!Array.isArray(a))throw Error('Invalid settings');return a.filter(function(p){return p&&['brightness','color_temperature','motion_sensitivity','motion_timer','brightness_sensor_setting','night_mode'].indexOf(p.item)>=0;}).map(function(p){return {item:p.item,value:String(p.value).slice(0,80)};});}
 // A fresh ON -> shown Samsung image, once, within 10 seconds. No action on connect,
 // status reads, standby, an already personal image or repeated/default-only events.
@@ -465,6 +487,31 @@ Controller.prototype.inspect=function(){return this.run(function(request){
     var r={};return request('get_artmode_status').then(function(d){r.mode=d.value==='on'?'on':d.value==='off'?'off':'unknown';return request('get_content_list',{category_id:CATEGORY});}).then(function(d){r.photos=photos(d);return r;});
 });};
 Controller.prototype.show=function(id){var self=this;if(!own(id))return Promise.reject(Error('Only personal photos can be selected'));return this.run(function(request){return request('get_artmode_status').then(function(d){if(d.value!=='on')throw Error('Enter Art Mode with the remote first');return request('get_content_list',{category_id:CATEGORY});}).then(function(d){if(!photos(d).some(function(p){return p.id===id;}))throw Error('Photo not found');return selectVerified(request,id,self.delay);});});};
+Controller.prototype.mattes=function(){return this.run(function(request){
+    return request('get_matte_list').then(function(d){return {options:matteOptions(d)};});
+});};
+Controller.prototype.changeMatte=function(photo,matte){
+    var self=this;
+    if(!own(photo)||typeof matte!=='string'||! /^(?:none|[a-zA-Z0-9-]{1,40}_[a-zA-Z0-9-]{1,40})$/.test(matte))return Promise.reject(Error('Choose a personal photo and a supported matte'));
+    return this.run(function(request){
+        function read(){return request('get_content_list',{category_id:CATEGORY}).then(photos);}
+        function verify(attempt){return self.delay(1000).then(read).then(function(list){
+            var selected=list.find(function(p){return p.id===photo;});
+            if(selected&&selected.matte===matte)return {ok:true,photo:photo,matte:matte,photos:list};
+            if(attempt<2)return verify(attempt+1);
+            throw Error('Matte change could not be verified. Reload photos before trying again.');
+        });}
+        return read().then(function(list){
+            var selected=list.find(function(p){return p.id===photo;});
+            if(!selected)throw Error('Photo not found');
+            if(selected.matte===matte)return {ok:true,photo:photo,matte:matte,photos:list};
+            return request('get_matte_list').then(function(d){
+                if(!matteOptions(d).some(function(o){return o.id===matte;}))throw Error('Matte not offered by this TV');
+                return request('change_matte',{content_id:photo,matte_id:matte});
+            }).catch(function(e){if(!/Art request timed out: change_matte/.test(e.message))throw e;}).then(function(){return verify(0);});
+        });
+    });
+};
 Controller.prototype.uploadPhoto=function(body){
     var self=this,dimensions;
     try{dimensions=upload.jpeg(body);}catch(e){return Promise.reject(e);}
@@ -485,4 +532,4 @@ Controller.prototype.uploadPhoto=function(body){
         }).then(function(list){before=list;if(list.length>=500)throw Error('Too many photos to safely verify an upload');return request.uploadPhoto(body);}).then(function(){return verify(0);});
     });
 };
-module.exports={upload:upload,Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};
+module.exports={matteOptions:matteOptions,upload:upload,Controller:Controller,Gate:Gate,Channel:Channel,config:config,photos:photos,settings:settings,localHost:localHost,maskedControl:maskedControl,hostClient:hostClient,nativeState:nativeState,NATIVE_READ:NATIVE_READ,selectVerified:selectVerified,shownEvent:shownEvent,MSF_READ:MSF_READ,msfInfo:msfInfo,msfTerminate:msfTerminate,missingHost:missingHost};

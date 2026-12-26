@@ -5,3 +5,7 @@ Backup: backup/pre-art-upload-2026-12-26. Add the upload disclosure under Quick 
 ## Resized photo verification
 
 Device testing confirmed the native import succeeds but can report proportionally smaller image dimensions. Verification now accepts a new personal photo with unchanged aspect ratio (within one output pixel for rounding), including 90-degree rotation, and dimensions no larger than the original. Existing ID exclusion, image-added event preference, ambiguous-result refusal, and no retry remain unchanged. Actual device dimensions are kept private. Backup: backup/pre-art-upload-verification-fix-2026-12-26.
+
+## Personal photo matte
+
+Backup: backup/pre-art-matte-2026-12-26. Under Personal photos > Matte (passepartout), load the TV's reported matte catalogue on demand, choose a style and color, and explicitly apply to the selected personal photo only. Native get_matte_list/change_matte requests follow the local Art API; no cloud, no database edits, no auto selection or restoration changes. The controller checks the requested ID against a fresh catalogue and verifies the stored matte via a fresh personal list with bounded reads, never retries a write. If the photo is not currently shown, Show photo displays it. The landscape matte is edited without changing the existing portrait matte. Test coverage uses mock native responses; actual firmware catalogue still needs confirmation.

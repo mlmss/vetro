@@ -1,0 +1,20 @@
+'use strict';
+const assert=require('assert').strict,{Controller,matteOptions}=require('../service/local-art.js');
+const offer={matte_type_list:JSON.stringify([{matte_type:'none'},{matte_type:'modernthin'},{matte_type:'modernwide'}]),matte_color_list:JSON.stringify([{color:'polar',R:255,G:255,B:255},{color:'black',R:0,G:0,B:0}])};
+assert.deepEqual(matteOptions(offer).map(o=>o.id),['none','modernthin_polar','modernthin_black','modernwide_polar','modernwide_black']);
+assert.deepEqual(matteOptions({matte_list:'["shadowbox_polar","none"]'}).map(o=>o.id),['shadowbox_polar','none']);
+assert.throws(()=>matteOptions({matte_type_list:'["bad/path"]'}),/could not be read/);
+(async()=>{
+ let state='art-awake',matte='none',writes=[],ignore=false,commands=[];
+ const controller=new Controller({file:'/nonexistent/vetro-matte-test.json',readNative:async()=>state,delay:async()=>{},make(){return {wait:Promise.resolve(),close(){},request:async(n,p)=>{commands.push(n);if(n==='get_matte_list')return offer;if(n==='get_content_list')return {content_list:JSON.stringify([{content_id:'MY_F0001',category_id:'MY-C0002',matte_id:matte,width:3840,height:2160}])};if(n==='change_matte'){writes.push(p);if(!ignore)matte=p.matte_id;return {event:'change_matte'};}throw Error(n);}};}});
+ assert.equal((await controller.mattes()).options.length,5);assert.equal(writes.length,0);
+ let r=await controller.changeMatte('MY_F0001','modernthin_polar');assert.equal(r.matte,'modernthin_polar');assert.deepEqual(writes,[{content_id:'MY_F0001',matte_id:'modernthin_polar'}]);assert(!commands.includes('select_image'));
+ await controller.changeMatte('MY_F0001','modernthin_polar');assert.equal(writes.length,1);
+ await assert.rejects(controller.changeMatte('MY_F0001','unsupported_black'),/not offered/);assert.equal(writes.length,1);
+ await assert.rejects(controller.changeMatte('SAM-F0222','none'),/personal photo/);
+ await assert.rejects(controller.changeMatte('MY_F9999','none'),/Photo not found/);assert.equal(writes.length,1);
+ ignore=true;await assert.rejects(controller.changeMatte('MY_F0001','none'),/could not be verified/);assert.equal(writes.length,2);
+ state='art-asleep';await assert.rejects(controller.changeMatte('MY_F0001','none'),/not confirmed awake/);assert.equal(writes.length,2);
+ assert.equal(controller.saved.enabled,false);
+ console.log('Art matte: dynamic options, legacy IDs, personal photo-only, single verified write, no retry and no asleep writes passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

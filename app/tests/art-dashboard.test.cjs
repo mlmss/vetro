@@ -28,7 +28,7 @@ const night={enabled:true,threshold:1,delaySeconds:60,note:'Light above night th
 let wake={enabled:true,continuous:true,threshold:0,saved:{threshold:0,night},night,state:'awake',armed:true,sensor:{light:2,motion:1},note:'Armed; Art awake'};
 let art={enabled:true,photo:'MY_F1234',note:'Requested photo reported shown by Art event',msfRecovery:{note:'Watching MSF generation'},events:[{time:'2026-01-01',event:'Art wake detected'}]};
 let native={settings:[{item:'motion_timer',value:'30',values:['off','5','30'],writable:true}],backup:{motion_timer:{original:'30',previous:'5'}}};
-let fail=false;
+let fail=false,matte='modernthin_polar';
 const api=async(path,payload)=>{
  calls.push({path,payload});
  if(fail&&path==='/art-wake')throw Error('Root unavailable');
@@ -39,7 +39,9 @@ const api=async(path,payload)=>{
   return wake;
  }
  if(path==='/local-art'){
-  if(payload?.action==='inspect')return {photos:[{id:'MY_F1234',matte:'modernthin_polar'}]};
+  if(payload?.action==='inspect')return {photos:[{id:'MY_F1234',matte}]};
+  if(payload?.action==='mattes')return {options:[{id:'none',style:'none',color:''},{id:'modernthin_polar',style:'modernthin',color:'polar'},{id:'modernthin_black',style:'modernthin',color:'black'}]};
+  if(payload?.action==='matte'){matte=payload.matte;return {ok:true,photo:'MY_F1234',matte,photos:[{id:'MY_F1234',matte}]};}
   if(payload?.action==='disable')art.enabled=false;
   if(payload?.action==='save'){art.enabled=true;art.photo=payload.photo;}
   return art;
@@ -65,6 +67,9 @@ vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUp
  assert.equal(JSON.stringify(payload),JSON.stringify({action:'start',threshold:0,dry:false,daily:true,night:{enabled:true,threshold:1,delaySeconds:90},continuous:true,confirmed:true}));
  await $('artNightStop').onclick();assert.equal(calls[calls.length-1].payload.action,'night-disable');
  await ctx.localArtRun('reload');assert.equal($('localArtPhoto').value,'MY_F1234');
+ await $('localArtMatteLoad').onclick();assert.equal($('localArtMatteStyle').value,'modernthin');assert.equal($('localArtMatteColor').value,'polar');assert($('localArtMatteApply').disabled);
+ $('localArtMatteColor').value='black';$('localArtMatteColor').onchange();assert(!$('localArtMatteApply').disabled);
+ await $('localArtMatteApply').onclick();assert.equal(calls.find(x=>x.payload?.action==='matte').payload.matte,'modernthin_black');assert.match($('localArtMatteStatus').textContent,/saved and verified/);assert($('localArtMatteApply').disabled);
  await ctx.localArtRun('show');assert(calls.some(x=>x.payload?.action==='show'&&x.payload.photo==='MY_F1234'));
  await ctx.localArtRun('enable');assert(calls.some(x=>x.payload?.action==='save'&&x.payload.photo==='MY_F1234'));
  await ctx.localArtRun('disable');assert(!art.enabled);
