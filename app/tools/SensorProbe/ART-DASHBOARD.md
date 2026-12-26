@@ -1,0 +1,7 @@
+# Art Mode dashboard (0.7.8)
+
+The Art controls are now a dedicated Quick settings > Art Mode tab with personal photos, display and motion settings, and automatic wake/night mode. Existing English dashboard vocabulary is retained. The bounded dry run, one-wake and day-trial UI and manual sensor diagnostics are removed, together with their dashboard event handlers. Backend diagnostic APIs and tested safety logic remain available for intentional troubleshooting; this is a UI-only change. The normal continuous mode remains the only enable action exposed here.
+
+Opening the tab retrieves local Vetro status only, without opening the Art API or starting native sensor diagnostics. Loading photos and native settings remains an explicit action while the TV is awake. Configured values are shown and locked until automatic wake is disabled, as before; a failed status read never permits starting on unknown defaults. The status shows simple on/off and awake/asleep information, current light/motion for choosing night thresholds, and actionable errors. Previous native setting backups and recent Art/MSF activity are preserved in collapsed details. No backend sensor, wake, image, MSF, CEC, DNS or monitor logic changes.
+
+Tests: art-dashboard.test.cjs validates tab structure, no test buttons or diagnostic calls, default-safe control state, read-only status on open, correct continuous-mode payload, ability to stop and change thresholds, photo actions and native setting controls. The normal regression suite also runs. Backup: backup/pre-art-dashboard-cleanup-2026-12-26.
