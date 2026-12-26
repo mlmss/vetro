@@ -61,7 +61,16 @@ function transfer(channel,d,body,guard,connector){
         }catch(e){finish(Error('TV image transfer failed'));}
     });
 }
-function matches(p,d){return (Number(p.width)===d.width&&Number(p.height)===d.height)||(Number(p.width)===d.height&&Number(p.height)===d.width);}
+function matches(p,d){
+    var w=Number(p.width),h=Number(p.height);
+    if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1)return false;
+    // The native importer can downscale photos.
+    // Compare the aspect ratio with at most one output pixel of rounding, including EXIF rotation.
+    function same(sw,sh){
+        return w<=sw&&h<=sh&&Math.abs(w*sh-h*sw)<=Math.max(sw,sh);
+    }
+    return same(d.width,d.height)||same(d.height,d.width);
+}
 return {MAX_BYTES:MAX_BYTES,jpeg:jpeg,newId:newId,prepare:prepare,endpoint:endpoint,header:header,transfer:transfer,matches:matches};
 
 })();

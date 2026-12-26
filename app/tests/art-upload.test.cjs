@@ -3,6 +3,18 @@ const assert=require('assert').strict, EventEmitter=require('events');
 const {upload,Controller,Channel}=require('../service/local-art.js');
 const b=Buffer.from('ffd8ffc0000b0808700f0001011100ffda0008010100003f0001ffd9','hex');
 assert.deepEqual(upload.jpeg(b),{width:3840,height:2160});
+const large=Buffer.from(b);large.writeUInt16BE(4000,7);large.writeUInt16BE(6000,9);
+assert.deepEqual(upload.jpeg(large),{width:6000,height:4000});
+const dimensions=upload.jpeg(large);
+assert(upload.matches({width:6000,height:4000},dimensions));
+assert(upload.matches({width:3840,height:2560},dimensions));
+assert(upload.matches({width:2560,height:3840},dimensions));
+assert(upload.matches({width:3840,height:2559},dimensions));
+assert(!upload.matches({width:3840,height:2160},dimensions));
+assert(!upload.matches({width:6300,height:4200},dimensions));
+assert(!upload.matches({width:0,height:0},dimensions));
+assert(!upload.matches({width:3840.5,height:2560},dimensions));
+assert(!upload.matches({width:3840},dimensions));
 assert.throws(()=>upload.jpeg(Buffer.from('not image')));
 assert.throws(()=>upload.jpeg(Buffer.alloc(upload.MAX_BYTES+1)));
 const id=upload.newId();assert.match(id,/^[a-f0-9-]{36}$/);
@@ -21,10 +33,10 @@ const h=upload.header(b,'sample');assert.equal(h.readUInt32BE(0),h.length-4);ass
  let ch=Object.create(Channel.prototype),received;ch.trace=[];ch.event=()=>{};ch.pending={id,name:'send_image',timer:null,ok:d=>received=d,no:assert.fail};
  ch.message({event:'d2d_service_message',data:JSON.stringify({...ready,id})});assert.equal(received.event,'ready_to_use');
  let requests=[],state='art-awake',imported=false,imports=0,emit;
- function row(id){return {content_id:id,category_id:'MY-C0002',width:3840,height:2160};}
- const controller=new Controller({file:'/nonexistent/vetro-upload-test.json',readNative:async()=>state,delay:async()=>{},make(event){emit=event;return {wait:Promise.resolve(),close(){},request:async(n)=>{requests.push(n);if(n==='get_artmode_status')return {value:'on'};return {content_list:JSON.stringify(imported?[row('MY_F0001'),row('MY_F0002')]:[row('MY_F0001')])};},uploadPhoto:async(body)=>{assert.deepEqual(body,b);imports++;imported=true;emit({event:'image_added',content_id:'MY_F0002'});}};}});
- const result=await controller.uploadPhoto(b);assert.equal(result.photo,'MY_F0002');assert.equal(result.verification,'image_added and list');assert.equal(imports,1);assert(!requests.includes('select_image'));assert.equal(controller.saved.enabled,false);
- await assert.rejects(controller.uploadPhoto(b),/could not be verified/);assert.equal(imports,2);assert(!controller.busy);
- state='art-asleep';await assert.rejects(controller.uploadPhoto(b),/not confirmed awake/);assert.equal(imports,2);
- console.log('Art upload: JPEG and size validation, local-only D2D, cancellation, correlated ready, verified personal import, no retry and no sleeping writes passed');
+ function row(id){return {content_id:id,category_id:'MY-C0002',width:3840,height:2560};}
+ const controller=new Controller({file:'/nonexistent/vetro-upload-test.json',readNative:async()=>state,delay:async()=>{},make(event){emit=event;return {wait:Promise.resolve(),close(){},request:async(n)=>{requests.push(n);if(n==='get_artmode_status')return {value:'on'};return {content_list:JSON.stringify(imported?[row('MY_F0001'),row('MY_F0002')]:[row('MY_F0001')])};},uploadPhoto:async(body)=>{assert.deepEqual(body,large);imports++;imported=true;emit({event:'image_added',content_id:'MY_F0002'});}};}});
+ const result=await controller.uploadPhoto(large);assert.equal(result.photo,'MY_F0002');assert.equal(result.verification,'image_added and list');assert.equal(imports,1);assert(!requests.includes('select_image'));assert.equal(controller.saved.enabled,false);
+ await assert.rejects(controller.uploadPhoto(large),/could not be verified/);assert.equal(imports,2);assert(!controller.busy);
+ state='art-asleep';await assert.rejects(controller.uploadPhoto(large),/not confirmed awake/);assert.equal(imports,2);
+ console.log('Art upload: JPEG and size validation, local-only D2D, cancellation, correlated ready, verified downscaled personal import, no retry and no sleeping writes passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
