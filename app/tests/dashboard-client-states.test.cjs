@@ -181,12 +181,14 @@ process.on('exit', code => { if (code === 0 && !finished) { console.error('FAIL 
     console.log('PASS a request with no answer ends with an error instead of a busy flag that never clears');
 
     // --- Domain filter ----------------------------------------------------------------------------------------------------
+    sandbox.dnsState({enabled: true, applied: true, domains: ['saved.example'], customDomains: ['saved.example'], profiles: [], revision: 'initial', resolvers: []});
     el('dnsDomains').value = 'unsaved.example'; el('dnsDomains').oninput();
     sandbox.dnsState({enabled: true, applied: true, domains: ['saved.example'], resolvers: []});
     assert.equal(el('dnsDomains').value, 'unsaved.example', 'a reply does not overwrite what is being typed');
     el('dnsEnabled').checked = false;
-    response['POST /dns'] = {enabled: false, applied: false, domains: ['unsaved.example'], resolvers: [], namespaceWarnings: []};
+    response['POST /dns'] = {enabled: false, applied: false, domains: ['unsaved.example'], customDomains: ['unsaved.example'], profiles: [], revision: 'saved', backupAvailable: true, resolvers: [], namespaceWarnings: []};
     await el('saveDns').onclick();
+    assert.equal(posted('/dns').at(-1).p.revision, 'initial', 'save uses the revision from before the unsaved draft');
     assert.equal(sandbox.dnsDirty, false, 'saving makes the box follow the TV again');
     sandbox.dnsState({enabled: true, applied: true, domains: ['saved.example'], resolvers: []});
     assert.equal(el('dnsDomains').value, 'saved.example');
