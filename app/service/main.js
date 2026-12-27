@@ -1784,7 +1784,7 @@ var server = http.createServer(function (req, res) {
         if (url === '/apps/launch') return handleLaunch(req,res);
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
-        if (url === '/dns') return readJsonBody(req,res,function(p){var task=p.action==='observe'?dnsFilter.observe():p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):Promise.reject(Error('Invalid filter action'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/dns') return readJsonBody(req,res,function(p){var task=p&&p.action==='observe'?dnsFilter.observe():p&&p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):p&&p.confirmed===true&&p.action==='profiles'?dnsFilter.applyProfiles(p.enabled,p.customDomains,p.profiles,p.revision):p&&p.confirmed===true&&p.action==='undo'?dnsFilter.undo(p.revision):Promise.reject(Error('Invalid filter action or missing confirmation'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
         if (url === '/network-monitor') return readJsonBody(req,res,function(p){
             networkMonitor.action(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });

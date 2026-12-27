@@ -86,3 +86,24 @@ function publicGroups() {
     return GROUPS.map(function (g) { return {id: g.id, label: g.label, evidence: g.evidence, note: g.note, optional: g.optional === true, hosts: hosts(g)}; });
 }
 module.exports = {GROUPS: GROUPS, ESSENTIAL: ESSENTIAL, all: all, essential: essential, publicGroups: publicGroups};
+
+// Optional local profiles, independent of the existing exported candidate lists.
+// These are trial filters, not guarantees of streaming compatibility.
+var PROFILES=[
+ {id:'samsung-telemetry',label:'Samsung · telemetry',note:'Analytics endpoints reported in Samsung firmware; test on your TV.',entries:[
+  {host:'dc.di.atlas.samsung.com',description:'Analytics collector'},
+  {host:'regi.di.atlas.samsung.com',description:'Analytics registration'},
+  {host:'regi.bigdata.samsung.com',description:'Usage analytics registration'},
+  {host:'lcprd1.samsungcloudsolution.net',description:'Data-service collector'}
+ ]},
+ {id:'netflix-telemetry',label:'Netflix · telemetry',note:'Logging and event endpoints. Test sign-in and playback before relying on this list.',entries:[
+  {host:'ichnaea.netflix.com',description:'Client metrics'},
+  {host:'customerevents.netflix.com',description:'Customer events'},
+  {host:'logs.netflix.com',description:'Diagnostic logs (trial)'},
+  {host:'nrdp.logs.netflix.com',description:'TV client logs (trial)'}
+ ]},
+ {id:'amazon-telemetry',label:'Amazon Prime Video · telemetry',note:'Reported tracking endpoint. Test playback; video API and CDN hosts are not included.',entries:[
+  {host:'unagi-eu.amazon.com',description:'Reported Amazon telemetry (trial)'}
+ ]}
+];
+module.exports.profiles=function(){return PROFILES.map(function(p){return {id:p.id,label:p.label,note:p.note,entries:p.entries.map(function(e){return {host:e.host,description:e.description};})};});};

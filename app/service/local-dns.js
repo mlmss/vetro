@@ -13,25 +13,82 @@ var BASE='/home/owner/share/vetro/dns',MARKER='# VETRO LOCAL DOMAIN FILTER';
 function wrap(s){return 'echo '+Buffer.from(s).toString('base64')+' | base64 -d | sh';}
 function validate(domains){if(!Array.isArray(domains)||domains.length>500)throw Error('At most 500 domains');var out=[];domains.forEach(function(d){if(typeof d!=='string')throw Error('Invalid domain');d=d.toLowerCase().trim();if(d.length>253||d.indexOf('.')<0||!d.split('.').every(function(l){return DOMAIN_LABEL_RE.test(l)})||IPV4_RE.test(d)||LOCALHOST_RE.test(d))throw Error('Invalid domain: '+d);var need=blocklist.essential(d);if(need)throw Error(d+' cannot be blocked: '+need.reason);if(out.indexOf(d)<0)out.push(d)});return out;}
 function check(r){if(!r||r.exit_code!==0||r.timed_out)throw Error((r&&(r.stderr||r.stdout))||'Local filter unavailable');return r.stdout||'';}
+var crypto=require('crypto');
+function profileIds(ids){
+    var known=blocklist.profiles().map(function(p){return p.id;});
+    if(!Array.isArray(ids)||ids.length>known.length||ids.some(function(id){return known.indexOf(id)<0;})||new Set(ids).size!==ids.length)throw Error('Invalid filter profile selection');
+    return known.filter(function(id){return ids.indexOf(id)>=0;});
+}
+function profileHosts(ids){return blocklist.profiles().filter(function(p){return ids.indexOf(p.id)>=0;}).reduce(function(a,p){return a.concat(p.entries.map(function(e){return e.host;}));},[]);}
+function config(enabled,custom,profiles){
+    if(typeof enabled!=='boolean')throw Error('Invalid state');
+    custom=validate(custom);profiles=profileIds(profiles);
+    var domains=validate(custom.concat(profileHosts(profiles)).filter(function(d,i,a){return a.indexOf(d)===i;}));
+    if(enabled&&!domains.length)throw Error('Add at least one domain or profile');
+    return {enabled:enabled,domains:domains,customDomains:custom,profiles:profiles};
+}
+function sameList(a,b){return a.length===b.length&&a.every(function(d){return b.indexOf(d)>=0;});}
+function readConfig(c){
+    if(!c||typeof c.enabled!=='boolean')throw Error('Saved filter configuration unreadable');
+    var flat=validate(c.domains);
+    if(c.customDomains===undefined&&c.profiles===undefined)return config(c.enabled,flat,[]);
+    var next=config(c.enabled,c.customDomains,c.profiles);
+    if(!sameList(flat,next.domains))throw Error('Saved filter profiles do not match effective domains');
+    return next;
+}
+function revision(c){return crypto.createHash('sha256').update(JSON.stringify(c)).digest('hex');}
+function legacyConfig(current,enabled,domains){
+    // Flat-list callers (Quick settings, firmware and telemetry controls) keep
+    // profile ownership unless they explicitly remove a member of that profile.
+    domains=validate(domains);
+    var profiles=current.profiles.filter(function(id){return profileHosts([id]).every(function(d){return domains.indexOf(d)>=0;});});
+    var covered=profileHosts(profiles);
+    var custom=domains.filter(function(d){return current.customDomains.indexOf(d)>=0||covered.indexOf(d)<0;});
+    return config(enabled,custom,profiles);
+}
 function Filter(execute){this.execute=execute;this.busy=false;}
-// True only when the filter's folder provably does not exist: apply() creates it the first time the filter is switched on, so
-// there is nothing to restore. A folder the service cannot look into (EACCES) is not "never used": the status is read then.
+// A missing folder means the old filter has never been used.
 Filter.prototype.neverUsed=function(){try{require('fs').statSync(BASE);return false;}catch(e){return !!e&&e.code==='ENOENT';}};
-Filter.prototype.status=function(){return this.execute(wrap('nsenter -t 1 -m -- /bin/sh <<\'VETRO_DNS_STATUS\'\nif [ -f '+BASE+'/config.json ]; then cat '+BASE+'/config.json; else echo \'{"enabled":false,"domains":[]}\'; fi\necho __HOSTS__\nif grep -q "'+MARKER+'" /etc/hosts && grep -q " /etc/hosts " /proc/mounts; then echo applied; else echo inactive; fi\necho __RESOLVERS__\ncat /etc/resolv.conf\nVETRO_DNS_STATUS'),5000).then(function(r){var s=check(r).split('__HOSTS__'),c=JSON.parse(s[0]),parts=(s[1]||'').split('__RESOLVERS__');return {enabled:!!c.enabled,domains:c.domains||[],applied:APPLIED_LINE_RE.test(parts[0]),resolvers:(parts[1]||'').split('\n').filter(function(l){return NAMESERVER_LINE_RE.test(l)}).map(function(l){return l.trim().split(SPACES_RE)[1]}),scope:'Exact domains through system resolver; custom DNS, cached addresses and direct IP connections can bypass this filter.'};});};
-Filter.prototype.apply=function(enabled,domains){var self=this;if(this.busy)return Promise.reject(Error('Filter change already in progress'));try{domains=validate(domains);if(typeof enabled!=='boolean')throw Error('Invalid state');if(enabled&&!domains.length)throw Error('Add at least one domain')}catch(e){return Promise.reject(e)}this.busy=true;var config=Buffer.from(JSON.stringify({enabled:enabled,domains:domains})).toString('base64'),hosts=Buffer.from(MARKER+'\n'+domains.map(function(d){return '0.0.0.0 '+d+'\n:: '+d}).join('\n')+'\n').toString('base64');
-function allNamespaces(inner){return 'seen=""\nfor f in /proc/[0-9]*/ns/mnt; do\n ns=$(readlink "$f") || continue\n case "|$seen|" in *"|$ns|"*) continue;; esac\n seen="$seen|$ns"\n pid=${f#/proc/}; pid=${pid%%/*}\n [ -x /proc/"$pid"/root/bin/sh ] || continue\n nsenter -t "$pid" -m -- /bin/sh -c '+"'"+inner+"'"+' || { [ ! -d /proc/"$pid" ] || echo skipped_namespace:"$pid"; }\ndone\n';}
-var remove='if grep -q "'+MARKER+'" /etc/hosts && grep -q " /etc/hosts " /proc/mounts; then umount /etc/hosts; fi';
-var script='set -e\nmkdir -p '+BASE+'\nchmod 700 '+BASE+'\n'+allNamespaces(remove);
-if(enabled)script+='nsenter -t 1 -m -- cat /etc/hosts > '+BASE+'/hosts.original\ncp '+BASE+'/hosts.original '+BASE+'/hosts.filtered\necho '+hosts+' | base64 -d >> '+BASE+'/hosts.filtered\nchmod 644 '+BASE+'/hosts.filtered\n'+allNamespaces('if grep -q " /etc/hosts " /proc/mounts; then grep -q "'+MARKER+'" /etc/hosts && exit 0; echo "hosts managed by another component"; exit 1; fi; mount --bind '+BASE+'/hosts.filtered /etc/hosts');
-script+='echo '+config+' | base64 -d > '+BASE+'/config.json\n';return this.execute(wrap(script),25000).then(function(r){var output=check(r);return self.status().then(function(s){s.namespaceWarnings=output.split('\n').filter(function(l){return NAMESPACE_SKIP_RE.test(l)});return s;});}).finally(function(){self.busy=false});};
-Filter.prototype.restore=function(){var self=this;return this.status().then(function(s){return s.enabled&&!s.applied?self.apply(true,s.domains):s;});};
+Filter.prototype.status=function(){return this.execute(wrap('nsenter -t 1 -m -- /bin/sh <<\'VETRO_DNS_STATUS\'\nif [ -f '+BASE+'/config.json ]; then cat '+BASE+'/config.json; else echo \'{"enabled":false,"domains":[]}\'; fi\necho __BACKUP__\nif [ -f '+BASE+'/config.previous.json ]; then cat '+BASE+'/config.previous.json; else echo null; fi\necho __HOSTS__\nif grep -q "'+MARKER+'" /etc/hosts && grep -q " /etc/hosts " /proc/mounts; then echo applied; else echo inactive; fi\necho __RESOLVERS__\ncat /etc/resolv.conf\nVETRO_DNS_STATUS'),5000).then(function(r){
+    var s=check(r).split('__HOSTS__'),raw=s[0].split('__BACKUP__'),c=readConfig(JSON.parse(raw[0])),parts=(s[1]||'').split('__RESOLVERS__'),previous=null;
+    try{var saved=JSON.parse(raw[1]||'null');if(saved!==null)previous=readConfig(saved);}catch(e){/* never restore an unreadable backup */}
+    return Object.assign({},c,{revision:revision(c),backupAvailable:!!previous,previous:previous,applied:APPLIED_LINE_RE.test(parts[0]),resolvers:(parts[1]||'').split('\n').filter(function(l){return NAMESERVER_LINE_RE.test(l)}).map(function(l){return l.trim().split(SPACES_RE)[1]}),scope:'Exact domains through system resolver; custom DNS, cached addresses and direct IP connections can bypass this filter.'});
+});};
+Filter.prototype.withLock=function(fn){var self=this;if(this.busy)return Promise.reject(Error('Filter change already in progress'));this.busy=true;return Promise.resolve().then(function(){return self.status();}).then(fn).finally(function(){self.busy=false;});};
+Filter.prototype.apply=function(enabled,domains){var self=this;return this.withLock(function(s){return self.change(s,legacyConfig(s,enabled,domains),true);});};
+Filter.prototype.applyProfiles=function(enabled,custom,profiles,expected){
+    var self=this;return this.withLock(function(s){if(expected!==s.revision)throw Error('Filter settings changed. Reload before saving.');return self.change(s,config(enabled,custom,profiles),true);});
+};
+Filter.prototype.undo=function(expected){
+    var self=this;return this.withLock(function(s){if(expected!==s.revision)throw Error('Filter settings changed. Reload before restoring.');if(!s.previous)throw Error('No readable previous configuration');return self.change(s,s.previous,true);});
+};
+Filter.prototype.change=function(before,next,backup){
+    var self=this,enabled=next.enabled,domains=next.domains;
+    var changed=before.revision!==revision(next);
+    if(!changed&&!!before.applied===enabled)return Promise.resolve(before);
+    var encoded=Buffer.from(JSON.stringify(next)).toString('base64'),prior=Buffer.from(JSON.stringify(readConfig(before))).toString('base64'),hosts=Buffer.from(MARKER+'\n'+domains.map(function(d){return '0.0.0.0 '+d+'\n:: '+d}).join('\n')+'\n').toString('base64');
+    function allNamespaces(inner){return 'seen=""\nfor f in /proc/[0-9]*/ns/mnt; do\n ns=$(readlink "$f") || continue\n case "|$seen|" in *"|$ns|"*) continue;; esac\n seen="$seen|$ns"\n pid=${f#/proc/}; pid=${pid%%/*}\n [ -x /proc/"$pid"/root/bin/sh ] || continue\n nsenter -t "$pid" -m -- /bin/sh -c '+ "'"+inner+"'"+' || { [ ! -d /proc/"$pid" ] || echo skipped_namespace:"$pid"; }\ndone\n';}
+    var remove='if grep -q "'+MARKER+'" /etc/hosts && grep -q " /etc/hosts " /proc/mounts; then umount /etc/hosts; fi';
+    var script='set -e\numask 077\nmkdir -p '+BASE+'\nchmod 700 '+BASE+'\n';
+    // Snapshot the initial legacy or profile configuration before touching mounts.
+    // Boot reapplication never replaces the last manual backup.
+    if(backup&&changed)script+='echo '+prior+' | base64 -d > '+BASE+'/config.previous.new\nmv '+BASE+'/config.previous.new '+BASE+'/config.previous.json\n';
+    script+=allNamespaces(remove);
+    if(enabled)script+='nsenter -t 1 -m -- cat /etc/hosts > '+BASE+'/hosts.original\ncp '+BASE+'/hosts.original '+BASE+'/hosts.filtered\necho '+hosts+' | base64 -d >> '+BASE+'/hosts.filtered\nchmod 644 '+BASE+'/hosts.filtered\n'+allNamespaces('if grep -q " /etc/hosts " /proc/mounts; then grep -q "'+MARKER+'" /etc/hosts && exit 0; echo "hosts managed by another component"; exit 1; fi; mount --bind '+BASE+'/hosts.filtered /etc/hosts');
+    script+='echo '+encoded+' | base64 -d > '+BASE+'/config.new\nmv '+BASE+'/config.new '+BASE+'/config.json\n';
+    return this.execute(wrap(script),25000).then(function(r){var output=check(r);return self.status().then(function(s){
+        if(s.revision!==revision(next))throw Error('Filter configuration not confirmed');
+        s.namespaceWarnings=output.split('\n').filter(function(l){return NAMESPACE_SKIP_RE.test(l)});return s;
+    });});
+};
+Filter.prototype.restore=function(){var self=this;return this.withLock(function(s){return s.enabled&&!s.applied?self.change(s,readConfig(s),false):s;});};
 // The capture ends with the script's own interrupt after 6 s. tcpdump normally exits 0 on it; 130 (ended by that interrupt before
 // its handler ran) still leaves a good capture, so it is not a failure (#250). Any other exit code is.
 Filter.prototype.observe=function(){
 var script="command -v tcpdump >/dev/null 2>&1 || { echo 'tcpdump unavailable' >&2; exit 127; }\nO=$(mktemp /tmp/vetro-dns.XXXXXX) || exit 1\nE=$O.err\ntrap 'rm -f \"$O\" \"$E\"' EXIT\ntcpdump -nn -l -i any -c 60 'udp dst port 53' >\"$O\" 2>\"$E\" &\np=$!\n(sleep 6; kill -INT \"$p\" 2>/dev/null) &\nw=$!\nwait \"$p\"; rc=$?\nkill \"$w\" 2>/dev/null; wait \"$w\" 2>/dev/null\n[ \"$rc\" -eq 130 ] && rc=0\ncat \"$O\"\ncat \"$E\" >&2\nexit \"$rc\"";
 return this.execute(wrap(script),12000).then(function(r){var out=[];check(r).split('\n').forEach(function(l){var m=DNS_QUERY_RE.exec(l);if(m&&out.indexOf(m[2].toLowerCase())<0)out.push(m[2].toLowerCase())});return {domains:out,seconds:6,note:'UDP DNS only, in the capture namespace. No requests observed does not mean no traffic.'};});};
 
-module.exports={Filter:Filter,validate:validate};
+module.exports={Filter:Filter,validate:validate,config:config,readConfig:readConfig,legacyConfig:legacyConfig,revision:revision};
 
 // Separate DNS Guard implementation; bundled in the DNS service to stay within the 0.7.0 updater command-size limit.
 module.exports.dnsGuard=(function(){
