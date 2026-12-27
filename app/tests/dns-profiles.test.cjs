@@ -59,7 +59,7 @@ const js=html.slice(html.indexOf('<script>')+8,html.lastIndexOf('</script>'));
 new Function(js);
 const els={},requests=[],get=id=>els[id]||(els[id]={value:'',checked:false,disabled:false,innerHTML:'',textContent:''});
 let allow=false,uiState={...initial,revision:dns.revision(initial),backupAvailable:false,applied:true,resolvers:[]};
-const ctx={$:get,SPACES_RE:/\s+/,esc:String,quickData:{},quickReadAt:{},renderQuick(){},uiOperationBusy:{},window:{confirm:()=>allow},api:async(path,p)=>{
+const ctx={$:get,SPACES_RE:/\s+/,esc:String,quickData:{},quickReadAt:{},renderQuick(){},uiOperationBusy:{},confirm:()=>allow,api:async(path,p)=>{
  assert.equal(path,'/dns');requests.push(p);
  if(p&&p.action==='profiles'){const c=dns.config(p.enabled,p.customDomains,p.profiles);uiState={...c,revision:dns.revision(c),backupAvailable:true,applied:c.enabled,resolvers:[]};}
  return uiState;

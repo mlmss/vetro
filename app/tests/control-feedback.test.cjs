@@ -14,10 +14,11 @@ vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],sandbox);
 const tick=()=>new Promise(r=>setImmediate(r)),latest=()=>sandbox.operationEntries[0],event=b=>({target:{closest:selector=>selector==='[data-setting]'?b:null}});
 (async()=>{
  await tick();
- el('dnsEnabled').checked=true;el('dnsDomains').value='ADS.example.com\nads.example.com';response['POST /dns']={enabled:true,applied:true,domains:['ads.example.com'],resolvers:['192.0.2.5'],namespaceWarnings:[]};
+ sandbox.dnsState({enabled:false,applied:false,domains:[],customDomains:[],profiles:[],revision:'initial',backupAvailable:false,resolvers:[]});
+ el('dnsEnabled').checked=true;el('dnsDomains').value='ADS.example.com\nads.example.com';response['POST /dns']={enabled:true,applied:true,domains:['ads.example.com'],customDomains:['ads.example.com'],profiles:[],revision:'saved',backupAvailable:true,resolvers:['192.0.2.5'],namespaceWarnings:[]};
  let release;pending={key:'POST /dns',promise:new Promise(r=>release=r)};
  const dns=el('saveDns').onclick();assert.equal(el('saveDns').disabled,true);await el('saveDns').onclick();await tick();assert.equal(calls.filter(c=>c.url==='/dns'&&c.p).length,1);release();pending=null;await dns;
- assert.equal(latest().resultLabel,'Checked on the TV');assert.match(latest().message,/bypass DNS blocking/);assert.equal(el('saveDns').disabled,false);
+ assert.equal(latest().resultLabel,'Checked on the TV');assert.equal(calls.find(c=>c.url==='/dns'&&c.p).p.action,'profiles');assert.equal(calls.find(c=>c.url==='/dns'&&c.p).p.confirmed,true);assert.match(latest().message,/bypass DNS blocking/);assert.equal(el('saveDns').disabled,false);
  response['POST /dns'].namespaceWarnings=['skipped_namespace:7'];await el('saveDns').onclick();assert.equal(latest().state,'warning');
  response['POST /dns'].applied=false;await el('saveDns').onclick();assert.equal(latest().state,'warning');
  el('mqttEnabled').checked=true;el('mqttPort').value='1883';el('mqttPassword').value='SECRET_DO_NOT_LOG';response['POST /mqtt']={config:{enabled:true},status:{state:'connecting'}};response['GET /mqtt']={config:{enabled:true},status:{state:'connecting'}};

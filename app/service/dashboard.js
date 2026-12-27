@@ -1215,7 +1215,7 @@ $('dnsEnabled').onchange=function(){dnsDirty=true;dnsDraftSummary();};
 $('dnsDomains').oninput=function(){dnsDirty=true;dnsDraftSummary();};
 $('dnsProfiles').onchange=function(e){var id=e.target.dataset.dnsProfile;if(!dnsRevision||uiOperationBusy.dns||!dnsProfileCatalog.some(function(p){return p.id===id;}))return;dnsProfileIds=dnsProfileIds.filter(function(p){return p!==id;});if(e.target.checked)dnsProfileIds.push(id);dnsDirty=true;dnsDraftSummary();};
 $('mqttTls').onchange=function(){$('mqttCaField').hidden=!this.checked};
-$('dnsReload').onclick=function(){if(uiOperationBusy.dns)return;if(dnsDirty&&!window.confirm('Discard unsaved filter changes?'))return;return api('/dns').then(function(d){dnsDirty=false;dnsState(d);}).catch(function(e){$('dnsStatus').textContent=e.message;});};
+$('dnsReload').onclick=function(){if(uiOperationBusy.dns)return;if(dnsDirty&&!confirm('Discard unsaved filter changes?'))return;return api('/dns').then(function(d){dnsDirty=false;dnsState(d);}).catch(function(e){$('dnsStatus').textContent=e.message;});};
 function changeDnsProfiles(p,button){
  if(!dnsRevision||uiOperationBusy.dns)return;
  return runUiOperation('dns',p.action==='undo'?'Restore previous filters':'Save DNS filters','TV hosts',button,function(){
@@ -1224,16 +1224,16 @@ function changeDnsProfiles(p,button){
    if(!d.revision||!Array.isArray(d.customDomains)||!Array.isArray(d.profiles))throw Error('Filter configuration not confirmed');
    dnsDirty=false;dnsState(d);
    var partial=d.enabled!==d.applied||(d.namespaceWarnings||[]).length>0;
-   return {state:partial?'warning':'success',resultLabel:'Checked on the TV',message:'Filter configuration saved · '+d.domains.length+' domains. '+(d.backupAvailable?'Previous configuration backed up. ':'')+(partial?'Some filter mounts were not confirmed.':'')};
+   return {state:partial?'warning':'success',resultLabel:'Checked on the TV',message:'Filter configuration saved · '+d.domains.length+' domains. '+(d.backupAvailable?'Previous configuration backed up. ':'')+(partial?'Some filter mounts were not confirmed. ':'')+'Some apps bypass DNS blocking with cached addresses or their own DNS.'};
   });
  }).finally(function(){$('dnsEnabled').disabled=!dnsRevision;$('dnsDomains').disabled=!dnsRevision;renderDnsProfiles();dnsDraftSummary();});
 }
 $('saveDns').onclick=function(){
- if(!dnsRevision||uiOperationBusy.dns||!window.confirm('Save these local filters? Selected profiles may affect apps. The previous configuration will be backed up.'))return;
+ if(!dnsRevision||uiOperationBusy.dns||!confirm('Save these local filters? Selected profiles may affect apps. The previous configuration will be backed up.'))return;
  return changeDnsProfiles({action:'profiles',enabled:$('dnsEnabled').checked,customDomains:$('dnsDomains').value.split(SPACES_RE).filter(Boolean),profiles:dnsProfileIds.slice(),revision:dnsRevision,confirmed:true},this);
 };
 $('dnsUndo').onclick=function(){
- if(!dnsRevision||dnsDirty||!dnsPrevious||uiOperationBusy.dns||!window.confirm('Restore the previous complete domain filter configuration?'))return;
+ if(!dnsRevision||dnsDirty||!dnsPrevious||uiOperationBusy.dns||!confirm('Restore the previous complete domain filter configuration?'))return;
  return changeDnsProfiles({action:'undo',revision:dnsRevision,confirmed:true},this);
 };
 $('observeDns').onclick=function(){var b=this;b.disabled=true;$('dnsObserved').textContent='Observing requests…';api('/dns',{action:'observe'}).then(function(d){$('dnsObserved').innerHTML=d.domains.length?domainButtons(d.domains):'No UDP DNS requests observed during this capture.'}).catch(function(e){$('dnsObserved').textContent=e.message}).finally(function(){b.disabled=false})};
