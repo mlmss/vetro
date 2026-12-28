@@ -333,7 +333,7 @@ return {Monitor:Monitor,AWK:AWK,WORKER:WORKER,startScript:startScript,clearScrip
 module.exports.dnsLists=(function(){
 'use strict';
 var fs=require('fs'),https=require('https'),crypto=require('crypto'),net=require('net'),dgram=require('dgram'),atomic=require('./atomic-file.js');
-var B='/home/owner/share/vetro/dns-lists',PORT=15353,CHAIN='VETRO_DNSL_N4',PARENT='VETRO_DNSG_N4';
+var B='/home/owner/share/vetro/dns-lists',PORT=15353,CHAIN='VETRO_DNSL_N4',PARENT='VETRO_DNSG_N4',CLASS='1447362561';
 var SOURCES=[
  {id:'amazon',label:'HaGeZi Native Amazon',url:'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.amazon-onlydomains.txt'},
  {id:'samsung',label:'HaGeZi Native Samsung',url:'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.samsung-onlydomains.txt'}
@@ -398,7 +398,7 @@ function runtime(c,resolver){
 }
 function wrap(s){var w='echo '+Buffer.from("nsenter -t 1 -m -n -- /bin/sh <<'VETRO_DNS_LISTS'\n"+s+"\nVETRO_DNS_LISTS\n").toString('base64')+' | base64 -d | sh';if(Buffer.byteLength(w)>64000)throw Error('Root command too large');return w;}
 var PRE=[
- 'B='+B,'N='+CHAIN,'G='+PARENT,'umask 077',
+ 'B='+B,'N='+CHAIN,'G='+PARENT,'CG=/sys/fs/cgroup/net_cls/vetro-dns-lists','CLASS='+CLASS,'umask 077',
  'fw(){ iptables -w 2 -t nat "$@"; }',
  'hook(){ fw -C "$G" -j "$N" >/dev/null 2>&1; }',
  'chain(){ fw -S "$N" >/dev/null 2>&1; }',
@@ -406,13 +406,17 @@ var PRE=[
  'identity(){ p=$1; case "$p" in ""|*[!0-9]*) return 1;; esac; [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null && [ "$(readlink /proc/"$p"/exe)" = "/usr/bin/dnsmasq" ] && tr "\\000" "\\n" </proc/"$p"/cmdline | awk -v file="$B/runtime.conf" \'(last=="-C" && $0==file) || $0=="--conf-file="file {found=1} {last=$0} END {exit !found}\'; }',
  'alive(){ for f in "$B/dnsmasq.pid" "$B/pid"; do if [ -f "$f" ] && [ ! -L "$f" ] && identity "$(cat "$f")"; then return 0; fi; done; return 1; }',
  'nobody(){ alive && [ "$(awk \'/^Uid:/{print $3}\' /proc/"$p"/status)" = 99 ]; }',
+ 'cgowned(){ [ -f "$B/cg-owned" ] && [ ! -L "$B/cg-owned" ]; }',
+ 'classified(){ nobody && cgowned && [ "$(cat "$CG/net_cls.classid" 2>/dev/null)" = "$CLASS" ] && awk -F: \'$2=="net_cls" && $3=="/vetro-dns-lists" {ok=1} END{exit !ok}\' /proc/"$p"/cgroup; }',
+ 'cgclean(){ if cgowned; then if [ -d "$CG" ]; then rmdir "$CG" || { echo "Owned DNS process group not empty" >&2; return 1; }; fi; rm -f "$B/cg-owned"; fi; }',
+ 'watchok(){ [ "$(cat "$B/watch.ready" 2>/dev/null)" = "$(cat "$B/generation" 2>/dev/null)" ] && [ -s "$B/generation" ] && wpid=$(cat "$B/watch.pid" 2>/dev/null) && case "$wpid" in ""|*[!0-9]*) return 1;; *) [ "$wpid" -gt 1 ] && kill -0 "$wpid" 2>/dev/null;; esac; }',
  'unhook(){ while hook; do fw -D "$G" -j "$N" || return 1; done; }',
  'backup(){ s=$(mktemp -d "$B/backup.XXXXXX") && iptables-save -t nat > "$s/nat.save" && { [ ! -f "$B/runtime.conf" ] || cp "$B/runtime.conf" "$s/runtime.conf"; }; }',
- 'clean(){ if chain || hook; then owned || { echo "DNS list chain collision" >&2; return 1; }; fi; if owned; then rm -f "$B/generation"; unhook || return 1; if chain; then fw -F "$N" && fw -X "$N" || return 1; fi; if alive; then kill "$p" || return 1; i=0; while alive && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done; if alive; then echo "Owned dnsmasq did not stop" >&2; return 1; fi; fi; rm -f "$B/pid" "$B/dnsmasq.pid" "$B/generation" "$B/digest" "$B/owned"; fi; }',
+ 'clean(){ if chain || hook; then owned || { echo "DNS list chain collision" >&2; return 1; }; fi; if owned; then rm -f "$B/generation"; unhook || return 1; if chain; then fw -F "$N" && fw -X "$N" || return 1; fi; if alive; then kill "$p" || return 1; i=0; while alive && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done; if alive; then echo "Owned dnsmasq did not stop" >&2; return 1; fi; fi; cgclean || return 1; rm -f "$B/pid" "$B/dnsmasq.pid" "$B/generation" "$B/digest" "$B/owned" "$B/watch.ready" "$B/watch.pid" "$B/watch.in"; fi; }',
  'secure(){ [ ! -L "$B" ] || return 1; mkdir -p "$B" && [ "$(stat -c %u "$B")" = 0 ] && chmod 700 "$B"; }',
  'guard(){ fw -S "$G" >/dev/null 2>&1 && fw -C OUTPUT -j "$G" >/dev/null 2>&1; }'
 ].join('\n')+'\n';
-function rootRules(resolver){resolver=module.exports.dnsGuard.validate(resolver);var list=[];['udp','tcp'].forEach(function(p){var d='-p '+p+' --dport 53';list.push(d+' -d 127.0.0.0/8 -j RETURN',d+' -d '+resolver+' -m owner --uid-owner 99 -j RETURN',d+' -j REDIRECT --to-ports '+PORT);});return list;}
+function rootRules(resolver){resolver=module.exports.dnsGuard.validate(resolver);var list=[];['udp','tcp'].forEach(function(p){var d='-p '+p+' --dport 53';list.push(d+' -d 127.0.0.0/8 -j RETURN',d+' -d '+resolver+' -m cgroup --cgroup '+CLASS+' -j RETURN',d+' -j REDIRECT --to-ports '+PORT);});return list;}
 function prepared(s,tag){
  if(!/^[a-f0-9]{32}$/.test(tag))throw Error('Invalid generation');
  // Transfer and validate the configuration separately from the short daemon launch.
@@ -430,9 +434,16 @@ function startDaemon(tag,digest){
  '[ "$(cat "$B/generation")" = '+tag+' ] && [ "$(cat "$B/digest")" = '+digest+' ] && [ "$(sha256sum < "$B/runtime.conf" | awk \'{print $1}\')" = '+digest+' ] || { echo "Prepared DNS configuration changed" >&2; exit 1; }\n'+
  'if alive || hook || chain; then echo "Unexpected existing native DNS service or rules" >&2; exit 1; fi\n'+
  'rm -f "$B/pid" "$B/dnsmasq.pid"\n'+
+ 'if [ -e "$CG" ] || cgowned; then echo "DNS process group collision" >&2; exit 1; fi\n'+
+ 'classes=$(find /sys/fs/cgroup/net_cls -name net_cls.classid -exec cat {} \\;) || exit 1\n'+
+ 'if printf "%s\\n" "$classes" | grep -Fx "$CLASS" >/dev/null; then echo "DNS class ID already in use" >&2; exit 1; fi\n'+
+ 'oldgroup=$(awk -F: \'$2=="net_cls" {print $3}\' /proc/$$/cgroup)\ncase "$oldgroup" in /*) ;; *) echo "No current net_cls group" >&2; exit 1;; esac\noldcg=/sys/fs/cgroup/net_cls$oldgroup\n[ -f "$oldcg/cgroup.procs" ] || exit 1\n'+
+ 'mkdir "$CG" && touch "$B/cg-owned" || exit 1\n'+
+ 'printf "%s\\n" "$CLASS" > "$CG/net_cls.classid"\n'+
+ 'trap \'echo $$ > "$oldcg/cgroup.procs"\' EXIT\necho $$ > "$CG/cgroup.procs"\n'+
  '/usr/bin/dnsmasq -C "$B/runtime.conf" -8 "$B/daemon.log" || { echo "Native dnsmasq daemon start failed" >&2; tail -c 1000 "$B/daemon.log" >&2; exit 1; }\n'+
- 'i=0; while ! nobody && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\n'+
- 'nobody || { echo "dnsmasq PID file, identity or UID 99 verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n'+
+ 'echo $$ > "$oldcg/cgroup.procs"\ntrap - EXIT\ni=0; while ! classified && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\n'+
+ 'classified || { echo "dnsmasq PID, UID or net_cls membership verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n'+
  'printf "%s\\n" "$p" > "$B/pid"\n';
 }
 function activation(resolver,tag){
@@ -440,19 +451,21 @@ function activation(resolver,tag){
  resolver=module.exports.dnsGuard.validate(resolver);
  var rs=rootRules(resolver);
  // Install all rules before attaching the jump. On any failure detach first.
- var worker=PRE+'while [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ]; do\n sleep 5\n [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ] || exit 0\n if ! nobody || ! guard; then unhook; exit 0; fi\ndone';
- return PRE+'set -e\nowned && nobody && guard && [ "$(cat "$B/generation")" = '+tag+' ] || exit 1\n'+
+ var worker=PRE+'set -e\nclassified && guard || exit 1\nprintf "%s\\n" "$$" > "$B/watch.pid"\nprintf "%s\\n" '+tag+' > "$B/watch.ready"\nwhile [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ]; do\n sleep 5\n [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ] || exit 0\n if ! classified || ! guard; then unhook; exit 0; fi\ndone';
+ return PRE+'set -e\nowned && classified && guard && [ "$(cat "$B/generation")" = '+tag+' ] || exit 1\n'+
  'if chain || hook; then echo "Unexpected existing list rules" >&2; exit 1; fi\n'+
  'rollback(){ rc=$?; trap - EXIT; if [ "$rc" -ne 0 ]; then unhook; if chain; then fw -F "$N"; fw -X "$N"; fi; fi; exit "$rc"; }\ntrap rollback EXIT\n'+
  'fw -N "$N"\n'+rs.map(function(r){return 'fw -A "$N" '+r;}).join('\n')+'\n'+
- 'nohup /bin/sh -c '+"'"+worker.replace(/'/g,"'\\''")+"'"+' vetro-dns-list-watch </dev/null >/dev/null 2>&1 &\nw=$!\nkill -0 "$w"\n'+
+ 'rm -f "$B/watch.ready" "$B/watch.pid"\n'+
+ 'echo '+Buffer.from(worker).toString('base64')+' | base64 -d > "$B/watch.in"\n'+
+ 'setsid /bin/sh < "$B/watch.in" > "$B/watch.log" 2>&1 &\ni=0; while ! watchok && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\nwatchok && classified && guard || { echo "DNS watchdog did not become ready" >&2; tail -c 1000 "$B/watch.log" >&2; exit 1; }\n'+
  'fw -I "$G" 1 -j "$N"\n'+rs.map(function(r){return 'fw -C "$N" '+r;}).join('\n')+'\nhook\ntrap - EXIT\n';
 }
 function stopScript(emergency){return PRE+'set -e\nif [ -d "$B" ]; then secure || exit 1; '+(emergency?'':'backup || exit 1; ')+'fi\nclean\nif hook || chain; then exit 1; fi\n';}
 function statusScript(resolver){
  var rs=resolver?rootRules(resolver):[];
- return PRE+'echo running=$(if nobody; then echo 1; else echo 0; fi)\necho hook=$(if hook; then echo 1; else echo 0; fi)\necho chain=$(if chain; then echo 1; else echo 0; fi)\necho owned=$(if owned; then echo 1; else echo 0; fi)\necho digest=$(cat "$B/digest" 2>/dev/null)\n'+
- (rs.length?'if [ "$(fw -S "$G" | awk \'/^-A / {print;exit}\')" = "-A '+PARENT+' -j '+CHAIN+'" ] && [ "$(fw -S "$N" | grep -c \'^-A \')" = '+rs.length+' ] && '+rs.map(function(r){return 'fw -C "$N" '+r+' >/dev/null 2>&1';}).join(' && ')+'; then echo verified=1; else echo verified=0; fi\n':'echo verified=0\n');
+ return PRE+'echo running=$(if classified; then echo 1; else echo 0; fi)\necho hook=$(if hook; then echo 1; else echo 0; fi)\necho chain=$(if chain; then echo 1; else echo 0; fi)\necho owned=$(if owned; then echo 1; else echo 0; fi)\necho digest=$(cat "$B/digest" 2>/dev/null)\n'+
+ (rs.length?'if watchok && [ "$(fw -S "$G" | awk \'/^-A / {print;exit}\')" = "-A '+PARENT+' -j '+CHAIN+'" ] && [ "$(fw -S "$N" | grep -c \'^-A \')" = '+rs.length+' ] && '+rs.map(function(r){return 'fw -C "$N" '+r+' >/dev/null 2>&1';}).join(' && ')+'; then echo verified=1; else echo verified=0; fi\n':'echo verified=0\n');
 }
 function packet(name,id){var head=Buffer.alloc(12);head.writeUInt16BE(id,0);head.writeUInt16BE(0x100,2);head.writeUInt16BE(1,4);return Buffer.concat([head].concat(name.split('.').map(function(x){return Buffer.concat([Buffer.from([x.length]),Buffer.from(x)]);}),[Buffer.from([0,0,1,0,1])]));}
 function answer(b,id,kind){
@@ -494,7 +507,7 @@ Lists.prototype.apply=async function(c,mode){
   if(mode==='test'){await this.run(stopScript());this.note='Isolated UDP/TCP block and forwarding tests passed; no DNS redirect installed';return;}
   // Recheck the underlying guard before routing any DNS through the daemon.
   var now=await this.guard.status();if(!now.applied||now.resolver!==g.resolver)throw Error('DNS Guard changed');
-  await this.run(activation(g.resolver,tag));await this.probe(g.resolver,53,false);
+  try{await this.run(activation(g.resolver,tag));}catch(e){throw Error('Firewall activation: '+e.message); }await this.probe(g.resolver,53,true);
   var verified=await this.guard.status();if(!verified.applied||verified.resolver!==g.resolver)throw Error('Base DNS Guard verification failed after activation');
   this.note='Local DNS filter verified over UDP and TCP';
  }catch(e){try{await this.run(stopScript(true));}catch(x){throw Error(e.message+'; automatic cleanup not confirmed: '+x.message);}throw Error(e.message+'; DNS Guard fallback restored');}

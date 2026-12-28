@@ -32,7 +32,17 @@ assert(Buffer.byteLength(start)<5000);
 assert(prepare.includes('last=="-C" && $0==file')&&!prepare.includes('nohup /usr/bin/dnsmasq --keep-in-foreground'));
 
 assert(activate.indexOf('fw -A "$N"')<activate.indexOf('fw -I "$G"'));
-assert(activate.includes('--uid-owner 99')&&activate.includes('--to-ports 15353')&&activate.includes('unhook'));
+assert(activate.includes('--cgroup 1447362561')&&!activate.includes('--uid-owner')&&activate.includes('--to-ports 15353')&&activate.includes('unhook'));
+assert.deepEqual(m.rootRules(lan).filter(x=>x.includes('--cgroup')),['-p udp --dport 53 -d '+lan+' -m cgroup --cgroup 1447362561 -j RETURN','-p tcp --dport 53 -d '+lan+' -m cgroup --cgroup 1447362561 -j RETURN']);
+assert(start.indexOf('echo $$ > "$CG/cgroup.procs"')<start.indexOf('/usr/bin/dnsmasq -C'));
+assert(start.indexOf('/usr/bin/dnsmasq -C')<start.lastIndexOf('echo $$ > "$oldcg/cgroup.procs"'));
+assert(start.includes('DNS class ID already in use')&&start.includes('DNS process group collision'));
+assert(activate.indexOf('watchok && classified && guard')<activate.indexOf('fw -I "$G"'));
+assert(activate.includes('setsid /bin/sh < "$B/watch.in"')&&!activate.includes('nohup /bin/sh -c'));
+const worker=Buffer.from(activate.match(/echo ([A-Za-z0-9+/=]+) \| base64 -d > "\$B\/watch.in"/)[1],'base64').toString();
+assert.equal(cp.spawnSync('sh',['-n'],{input:worker}).status,0);
+assert(worker.includes('if ! classified || ! guard; then unhook'));
+assert(m.stopScript(true).includes('cgclean || return 1')); 
 assert(!activate.includes('iptables -F OUTPUT')&&!activate.includes('8.8.8.8'));
 assert(scripts[2].indexOf('backup || exit 1')<scripts[2].lastIndexOf('clean'));
 assert(!scripts[3].includes('backup || exit 1'));
@@ -57,7 +67,7 @@ const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})}
  await assert.rejects(l.action({action:'save',revision:s.revision,config:c}),/confirmation/);
  s=await l.action({action:'test',revision:s.revision,confirmed:true,config:c});
  assert(!s.runtime.hook&&!s.config.enabled&&!running);assert.equal(probes.length,1);
- s=await l.action({action:'save',revision:s.revision,confirmed:true,config:c});assert(s.runtime.active&&s.config.enabled);assert.equal(probes[2].host,lan);assert.equal(probes[2].port,53);
+ s=await l.action({action:'save',revision:s.revision,confirmed:true,config:c});assert(s.runtime.active&&s.config.enabled);assert.equal(probes[2].host,lan);assert.equal(probes[2].port,53);assert.equal(probes[2].upstream,true);
  assert.deepEqual(JSON.parse(fs.readFileSync(file+'.previous')),m.empty());
  let n=commands.length;s=await l.action({action:'save',revision:s.revision,confirmed:true,config:c});assert(s.runtime.active);assert(!commands.slice(n).some(x=>x.includes('dnsmasq --test')));
  await assert.rejects(l.action({action:'test',revision:s.revision,confirmed:true,config:c}),/Disable/);
