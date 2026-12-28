@@ -1,0 +1,61 @@
+'use strict';
+const assert=require('assert').strict,fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');
+const m=require('../service/local-dns.js').dnsLists;
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-lists-')),file=path.join(dir,'config.json'),resolver='192.0.2.1',lan='10.1.2.3',tag='a'.repeat(32);
+const source=['metrics.example.com','sonar.example.com','samsungcloudsolution.com'];
+const src=source.slice().sort(),snapshot={rules:src,hash:m.hash(src.join('\n')),updated:'2026-01-01T00:00:00.000Z'};
+const c=m.config({enabled:true,autoRestore:false,sources:{amazon:snapshot},selected:['amazon'],custom:['*.tracker.example.net'],allow:['safe.sonar.example.com','metrics.example.com']});
+assert.deepEqual(m.compile(c),{block:['sonar.example.com','tracker.example.net'],allow:['safe.sonar.example.com'],protected:['samsungcloudsolution.com']});
+assert.throws(()=>m.rule('foo.example.com; command'));
+assert.throws(()=>m.rule('8.8.8.8'));
+assert.throws(()=>m.rule('*.com'));
+assert.throws(()=>m.textRules('# Number of entries: 2\na.example.com'));
+assert.deepEqual(m.textRules('# Number of entries: 2\n*.a.example.com\nb.example.com\n'),['a.example.com','b.example.com']);
+assert.throws(()=>m.config({...c,sources:{amazon:{...snapshot,hash:'invalid'}}}),/snapshot/);
+const conf=m.runtime(c,lan);
+assert(conf.includes('local=/sonar.example.com/'));
+assert(conf.includes('server=/safe.sonar.example.com/'+lan));
+assert(!conf.includes('local=/samsungcloudsolution.com/'));
+assert(conf.includes('no-hosts\n')&&conf.includes('no-resolv\n')&&conf.includes('user=nobody\n'));
+assert.throws(()=>m.runtime(c,resolver),/private/);
+let scripts=[m.prepared(conf,tag),m.activation(lan,tag),m.stopScript(),m.stopScript(true),m.statusScript(lan),m.statusScript('')];
+for(const s of scripts){let r=cp.spawnSync('sh',['-n'],{input:s});assert.equal(r.status,0,r.stderr.toString());}
+const prepare=scripts[0], activate=scripts[1];
+assert(prepare.indexOf('backup || exit 1')<prepare.indexOf('clean || exit 1'));
+assert(prepare.includes('dnsmasq --test')&&!prepare.includes('fw -I "$G"'));
+assert(activate.indexOf('fw -A "$N"')<activate.indexOf('fw -I "$G"'));
+assert(activate.includes('--uid-owner 99')&&activate.includes('--to-ports 15353')&&activate.includes('unhook'));
+assert(!activate.includes('iptables -F OUTPUT')&&!activate.includes('8.8.8.8'));
+assert(scripts[2].indexOf('backup || exit 1')<scripts[2].lastIndexOf('clean'));
+assert(!scripts[3].includes('backup || exit 1'));
+const p=m.packet('vetro-list-health.invalid',1234);
+assert.equal(p.readUInt16BE(0),1234);assert(!m.answer(p,1234,'health'));
+const answer=Buffer.alloc(16);answer.writeUInt16BE(1234);answer[2]=0x81;answer.writeUInt16BE(1,6);Buffer.from([127,0,0,42]).copy(answer,12);assert(m.answer(answer,1234,'health'));assert(!m.answer(answer,1235,'health'));
+answer[3]=3;answer.writeUInt16BE(0,6);assert(m.answer(answer,1234,'block'));
+let active=false,running=false,digest='',guard=true,commands=[],probes=[],badProbe=false;
+const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})},probe:async(host,port,upstream)=>{probes.push({host,port,upstream});if(badProbe)throw Error('probe failed');},execute:async(w)=>{
+ assert(Buffer.byteLength(w)<64000);let s=Buffer.from(w.split(' ')[1],'base64').toString();commands.push(s);
+ assert.equal(cp.spawnSync('sh',['-n'],{input:s}).status,0);
+ if(s.includes('echo running='))return {exit_code:0,stdout:'running='+(running?1:0)+'\nhook='+(active?1:0)+'\nchain='+(active?1:0)+'\nowned='+(running?1:0)+'\ndigest='+digest+'\nverified='+(active?1:0)+'\n'};
+ if(s.includes('dnsmasq --test')){running=true;active=false;digest=m.hash(conf);return {exit_code:0,stdout:''};}
+ if(s.includes('fw -I "$G" 1')){assert(running);assert(probes.some(x=>x.port===15353));active=true;return {exit_code:0,stdout:''};}
+ if(s.includes('if hook || chain; then exit 1')){running=false;active=false;return {exit_code:0,stdout:''};}
+ throw Error('unexpected script');
+}});
+(async()=>{
+ let s=await l.status();assert(!s.runtime.active);assert(!s.config.enabled);
+ await assert.rejects(l.action({action:'save',revision:'stale',confirmed:true,config:c}),/reload/);
+ await assert.rejects(l.action({action:'save',revision:s.revision,config:c}),/confirmation/);
+ s=await l.action({action:'test',revision:s.revision,confirmed:true,config:c});
+ assert(!s.runtime.hook&&!s.config.enabled&&!running);assert.equal(probes.length,1);
+ s=await l.action({action:'save',revision:s.revision,confirmed:true,config:c});assert(s.runtime.active&&s.config.enabled);assert.equal(probes[2].host,lan);assert.equal(probes[2].port,53);
+ assert.deepEqual(JSON.parse(fs.readFileSync(file+'.previous')),m.empty());
+ let n=commands.length;s=await l.action({action:'save',revision:s.revision,confirmed:true,config:c});assert(s.runtime.active);assert(!commands.slice(n).some(x=>x.includes('dnsmasq --test')));
+ await assert.rejects(l.action({action:'test',revision:s.revision,confirmed:true,config:c}),/Disable/);
+ s=await l.action({action:'disable',confirmed:true});assert(!s.runtime.active&&!s.config.enabled);
+ s=await l.action({action:'undo',revision:s.revision,confirmed:true});assert(s.runtime.active);
+ s=await l.action({action:'disable',confirmed:true});
+ badProbe=true;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
+ badProbe=false;guard=false;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/Guard/);assert(!running&&!active);
+ console.log('Native DNS lists: suffix/allow rules, protected domains, bounded input, shell syntax, isolated probe, backup, undo, no-op, guard prerequisite, abort and fallback passed');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));

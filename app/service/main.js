@@ -64,6 +64,7 @@ var quickUninstall = require('./quick-uninstall.js');
 var homeCleanup = require('./home-cleanup.js');
 var dnsFilter = new (require('./local-dns.js').Filter)(agentExecute);
 var dnsGuard = new (require('./local-dns.js').dnsGuard.Guard)(agentExecute);
+var dnsLists = new (require('./local-dns.js').dnsLists.Lists)({file:'/opt/usr/home/owner/share/vetro-dns-lists.json',execute:agentExecute,guard:dnsGuard});
 var networkMonitor = new (require('./local-dns.js').networkMonitor.Monitor)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
 var artWakeModule=require('./art-wake.js');
@@ -1785,11 +1786,16 @@ var server = http.createServer(function (req, res) {
         if (url === '/exec') return handleExec(req, res);
         if (url === '/debloat') return handleDebloatAction(req, res);
         if (url === '/dns') return readJsonBody(req,res,function(p){var task=p&&p.action==='observe'?dnsFilter.observe():p&&p.action==='apply'?dnsFilter.apply(p.enabled,p.domains):p&&p.confirmed===true&&p.action==='profiles'?dnsFilter.applyProfiles(p.enabled,p.customDomains,p.profiles,p.revision):p&&p.confirmed===true&&p.action==='undo'?dnsFilter.undo(p.revision):Promise.reject(Error('Invalid filter action or missing confirmation'));task.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});});
+        if (url === '/dns-lists') return readJsonBody(req,res,function(p){
+            if(dnsGuard.busy)return serveJson(res,{error:'DNS Guard change in progress'},409);
+            dnsLists.action(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
         if (url === '/network-monitor') return readJsonBody(req,res,function(p){
             networkMonitor.action(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/dns-guard') return readJsonBody(req,res,function(p){
             if(!p||typeof p.enabled!=='boolean'||(p.enabled&&p.confirmed!==true))return serveJson(res,{error:'Explicit confirmation required to enable DNS guard'},400);
+            if(dnsLists.busy)return serveJson(res,{error:'Native DNS list change in progress'},409);
             dnsGuard.apply(p.enabled,p.resolver).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
         });
         if (url === '/cec-repair') return readJsonBody(req,res,function(p){
@@ -1877,6 +1883,7 @@ var server = http.createServer(function (req, res) {
         if (url === '/remap/run') return handleRemapRun(req, res);
         return serveJson(res, { error: 'POST not supported here' }, 405);
     }
+    if (url === '/dns-lists') return dnsLists.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/network-monitor') return networkMonitor.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dns-guard') return dnsGuard.status().then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},503);});
     if (url === '/dns') return dnsFilter.status().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
@@ -2175,6 +2182,15 @@ var dnsGuardBootAttempts=0;var dnsGuardBootTimer=setInterval(function(){
     clearInterval(dnsGuardBootTimer);
     dnsGuard.restore().catch(function(){console.log('VETRO DNS guard restore failed; check firewall state in dashboard');});
 },5000);if(dnsGuardBootTimer.unref)dnsGuardBootTimer.unref();
+// Native list restoration is separate and opt-in; never precedes the base guard or launcher.
+var dnsListBootAttempts=0;var dnsListBootTimer=setInterval(function(){
+    if(++dnsListBootAttempts>BOOT_RETRIES){clearInterval(dnsListBootTimer);return;}
+    if(!serviceOwner||!platform.status().agent.connected||!dock.bootSettled()||queuedCommands!==0||dnsGuard.busy||dnsLists.busy)return;
+    var c;try{c=dnsLists.read();}catch(e){clearInterval(dnsListBootTimer);return;}
+    if(!c||!c.enabled||!c.autoRestore){clearInterval(dnsListBootTimer);return;}
+    dnsGuard.status().then(function(g){if(!g.applied||dnsLists.busy||dnsGuard.busy)return;clearInterval(dnsListBootTimer);return dnsLists.restore();}).catch(function(){console.log('VETRO native DNS list restoration not confirmed; check dashboard');});
+},15000);if(dnsListBootTimer.unref)dnsListBootTimer.unref();
+
 
 // The update lock does not wait for the launcher: the SWU timer and the background updater can start before it.
 var lockBootAttempts=0;var lockBootTimer=setInterval(function(){if(++lockBootAttempts>BOOT_RETRIES){clearInterval(lockBootTimer);return}if(platform.status().agent.connected){clearInterval(lockBootTimer);wins.bootLock().catch(function(){})}},5000);if(lockBootTimer.unref)lockBootTimer.unref();
