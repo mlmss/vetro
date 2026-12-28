@@ -1800,7 +1800,7 @@ var server = http.createServer(function (req, res) {
             if(p&&p.action==='stop'){artWake.stop();return serveJson(res,artWake.status());}
             if(p&&p.action==='night-disable'){try{return serveJson(res,artWake.disableNight());}catch(e){return serveJson(res,{error:e.message},503);}}
             if(!p||p.action!=='start'||p.confirmed!==true||liveSensorProbe.busy)return serveJson(res,{error:'Stop sensor diagnostics and explicitly confirm a wake trial'},409);
-            artWake.start(p.threshold,p.dry,p.daily,p.night,p.continuous).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+            artWake.start(p.threshold,p.dry,p.daily,p.night,p.continuous,false,p.resumeNight).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/live-sensors') return readJsonBody(req,res,function(p){
             if(artWake.enabled)return serveJson(res,{error:'Stop Art wake recovery before sensor diagnostics'},409);

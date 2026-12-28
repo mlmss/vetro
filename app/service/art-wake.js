@@ -2,7 +2,7 @@
 // Opt-in trial or continuous recovery. Sensors report only;
 // the service owns the single guarded wake decision and passive remote listeners.
 var net=require('net'),crypto=require('crypto'),path=require('path'),fs=require('fs'),atomic=require('./atomic-file.js'),dotnet=require('./dotnet.js');
-var Bridge=require('./physical-input.js').Bridge,nightModule=require('./art-night.js');
+var Bridge=require('./physical-input.js').Bridge,nightModule=require('./art-night.js'),historyModule=require('./art-wake-history.js');
 var F='memory/appfw/current_fullscreen_appid',P='memory/pm/state';
 var SHELL=[
  'get(){ /usr/bin/buxton2ctl get memory "$1" 2>/dev/null; }',
@@ -93,16 +93,18 @@ Gate.prototype.sample=function(state,now,eligible){
 function quote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Recovery(opts){
- this.file=opts.file||null;this.saved=null;this.continuous=false;this.bootReading=false;this.physicalPause=false;this.physicalAway=false;this.powerSerial=0;this.storeError=null;
- if(this.file){try{var p=JSON.parse(fs.readFileSync(this.file,'utf8'));if(p&&p.enabled===true&&Number.isInteger(p.threshold)&&p.threshold>=0&&p.threshold<=100)this.saved={enabled:true,threshold:p.threshold,night:nightModule.validate(p.night)};}catch(e){if(e.code!=='ENOENT')this.storeError='Saved recovery settings unreadable';}}
+ this.file=opts.file||null;this.history=new historyModule.History(this.file?this.file+'.history.json':null,opts.bootId===undefined?historyModule.bootId():opts.bootId,opts.wallClock);this.saved=null;this.continuous=false;this.bootReading=false;this.physicalPause=false;this.physicalAway=false;this.powerSerial=0;this.storeError=null;
+ if(this.file){try{var p=JSON.parse(fs.readFileSync(this.file,'utf8'));if(p&&p.enabled===true&&Number.isInteger(p.threshold)&&p.threshold>=0&&p.threshold<=100)this.saved={enabled:true,threshold:p.threshold,night:nightModule.validate(p.night),resumeNight:p.resumeNight===true};}catch(e){if(e.code!=='ENOENT')this.storeError='Saved recovery settings unreadable';}}
  this.night=new nightModule.Night();this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.rootConnected=opts.rootConnected||opts.available;this.permitted=opts.permitted||function(){return true;};this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note=this.saved?'Waiting for native awake Art to resume continuous recovery':'Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorEpoch=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteEpoch=0;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;
 }
-Recovery.prototype.status=function(){return {continuous:this.continuous,saved:this.saved?{threshold:this.saved.threshold,night:Object.assign({},this.saved.night)}:null,physicalPause:this.physicalPause,storeError:this.storeError,night:this.night.status(this.now()),enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null,sensorReconnects:this.sensorReconnects,waitingForSensor:this.sensorGap!==null,sensorRetries:this.sensorRetries,sensorReason:this.sensorReason,awaitingWake:this.awaitingWake!==null,wakeRootExtended:this.wakeRootExtended,wakeConfirmations:this.wakeConfirmations,waitingForRemote:this.remoteGap!==null,remoteReconnects:this.remoteReconnects,remoteRetries:this.remoteRetries};};
+Recovery.prototype.status=function(){return {continuous:this.continuous,saved:this.saved?{threshold:this.saved.threshold,night:Object.assign({},this.saved.night),resumeNight:this.saved.resumeNight===true}:null,wakeHistory:this.history.data.events.slice(),historyError:this.history.error,nightCheckpoint:!!this.history.data.checkpoint,physicalPause:this.physicalPause,storeError:this.storeError,night:this.night.status(this.now()),enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null,sensorReconnects:this.sensorReconnects,waitingForSensor:this.sensorGap!==null,sensorRetries:this.sensorRetries,sensorReason:this.sensorReason,awaitingWake:this.awaitingWake!==null,wakeRootExtended:this.wakeRootExtended,wakeConfirmations:this.wakeConfirmations,waitingForRemote:this.remoteGap!==null,remoteReconnects:this.remoteReconnects,remoteRetries:this.remoteRetries};};
 // Local, bounded, in-memory trace. Deduplicate steady states; keep the most
 // recent unrecognized snapshot independently even if the remaining ring fills.
 function boundedOutput(v){var q=String(v||'').trim();return q.length>2048?q.slice(0,2048)+' [truncated]':q;}
 Recovery.prototype.recordState=function(r,state){
  this.latestNative={state:photoState(r),at:this.now()};
+ if(!this.trace.length||this.trace[this.trace.length-1].state!==state)this.history.event('Native state: '+state);
+ if(state==='awake'||state==='other'||state==='unknown')this.history.clear('Sleep checkpoint invalidated: '+state);
  var sample={state:state,exit:r&&typeof r.exit_code==='number'?r.exit_code:null,timedOut:!!(r&&r.timed_out),stdout:boundedOutput(r&&r.stdout),stderr:boundedOutput(r&&r.stderr)};
  var previous=this.trace[this.trace.length-1],now=new Date().toISOString();
  if(previous&&previous.state===sample.state&&previous.exit===sample.exit&&previous.timedOut===sample.timedOut&&previous.stdout===sample.stdout&&previous.stderr===sample.stderr){
@@ -125,12 +127,13 @@ Recovery.prototype.clearSaved=function(){
 };
 Recovery.prototype.stop=function(note,preserve){
  this.night.stop();this.gen++;this.enabled=false;clearTimeout(this.timer);this.timer=null;this.closeSensor();this.sensorGap=null;this.closeRemotes();this.remoteGap=null;this.started=false;this.latestNative=null;this.awaitingWake=null;this.rootGap=null;this.gate=new Gate();this.continuous=false;this.physicalPause=false;
- if(!preserve)this.clearSaved();
+ if(!preserve){this.history.clear('Recovery disabled or stopped');this.clearSaved();}
+ this.history.event('Recovery stopped: '+(note||'Disabled'));
  this.note=note||'Disabled';
 };
 Recovery.prototype.disableNight=function(){
- this.night.stop('Night mode disabled');
- if(this.saved)this.save({enabled:true,threshold:this.saved.threshold,night:Object.assign({},this.saved.night,{enabled:false})});return this.status();
+ this.night.stop('Night mode disabled');this.history.clear('Night mode disabled');
+ if(this.saved)this.save({enabled:true,threshold:this.saved.threshold,night:Object.assign({},this.saved.night,{enabled:false}),resumeNight:this.saved.resumeNight===true});return this.status();
 };
 // On service restart no observer history can be trusted. Poll read-only until
 // native Art is visibly awake, then start with a completely new gate.
@@ -142,12 +145,19 @@ Recovery.prototype.resumeSaved=function(){
  this.bootReading=true;
  return Promise.resolve().then(function(){return self.execute(READ,12000,current);}).then(function(r){
   if(!current())return;
-  if(decode(r)!=='awake'){self.note='Continuous recovery saved; waiting for native awake Art (no wake from unknown sleep)';return;}
-  return self.start(config.threshold,false,true,config.night,true,true);
+  var state=decode(r);
+  if(self.resumeState!==state){self.resumeState=state;self.history.event('Startup native state: '+state);}
+  if(state==='other'||state==='unknown')self.history.clear('Startup native state not confirmed Art: '+state);
+  if(state==='awake'){self.history.clear('Native awake after restart');return self.start(config.threshold,false,true,config.night,true,true,config.resumeNight);}
+  if(state==='asleep'&&config.night.enabled&&config.resumeNight&&self.history.eligible()&&self.history.consume()){
+   return self.start(config.threshold,false,true,config.night,true,true,true,true);
+  }
+  self.note='Continuous recovery saved; waiting for native awake Art (no wake from unknown sleep)';
  }).catch(function(e){if(current())self.note='Waiting for native awake Art: '+e.message;}).finally(function(){self.bootReading=false;});
 };
 Recovery.prototype.power=function(event){
  if(!this.enabled||event.code!==116||(event.action!=='down'&&event.action!=='repeat'))return;
+ this.history.clear('Physical power key invalidated sleep checkpoint');if(event.action==='down')this.history.event('Physical power key observed');
  this.gate.power(this.now());this.powerSerial++;
  if(this.continuous){
   // Never send keys after manual power until a new confirmed awake phase.
@@ -180,7 +190,7 @@ Recovery.prototype.connectRemotes=function(gen,list){
 Recovery.prototype.remoteLost=function(){
  if(!this.enabled)return;
  if(!this.daily||!this.started||!this.permitted())return this.stop('Physical remote observer lost; recovery stopped');
- if(this.remoteGap===null){this.remoteGap=this.now();this.remoteRetries=0;}
+ if(this.remoteGap===null){this.history.event('Physical remote observation lost');this.remoteGap=this.now();this.remoteRetries=0;}
  this.closeRemotes();this.closeSensor();this.sensorGap=this.now();this.sensorRetries=0;this.sensorRetryAt=this.now()+3000;
  this.gate=new Gate();this.latestNative=null;this.nextInventory=0;this.remoteRetryAt=this.now()+3000;
  this.note='Physical remote observer lost; blocked until native Art awake';
@@ -278,7 +288,7 @@ Recovery.prototype.pauseRoot=function(){
  // No new power command until the native awake state has been observed.
  if(pending&&!this.wakeRootExtended){this.awaitingWake+=60000;this.wakeRootExtended=true;}
  if(this.rootGap===null){
-  this.rootGap=this.now();
+  this.history.event('Root transport disconnected');this.rootGap=this.now();
   // Only previously confirmed, armed sleep can survive the transport gap.
   // A missed sleep entry or unrecognized state must be re-armed while awake.
   if(!pending&&(this.gate.state!=='asleep'||!this.gate.armed))this.gate=new Gate();
@@ -287,11 +297,13 @@ Recovery.prototype.pauseRoot=function(){
  this.note=pending?'Root disconnected after acknowledged wake; waiting for confirmation; no repeat key':'Root disconnected; passive monitoring continues; wake paused';
 };
 Recovery.prototype.eligible=function(){return !this.physicalPause&&this.healthy()&&this.remoteGap===null&&this.sensorGap===null&&this.rootGap===null&&this.sample.motion===1&&this.sample.light>=this.threshold;};
-Recovery.prototype.start=function(threshold,dry,daily,night,continuous,restoring){
+Recovery.prototype.start=function(threshold,dry,daily,night,continuous,restoring,resumeNight,restoringSleep){
  var self=this;
  if(!Number.isInteger(threshold)||threshold<0||threshold>100||typeof dry!=='boolean')return Promise.reject(Error('Expected raw light threshold 0–100 and dry-run boolean'));
  if(daily!==undefined&&typeof daily!=='boolean'||daily===true&&dry)return Promise.reject(Error('Invalid day trial mode'));
  if(continuous!==undefined&&typeof continuous!=='boolean'||continuous===true&&(daily!==true||dry))return Promise.reject(Error('Invalid continuous mode'));
+ if(resumeNight!==undefined&&typeof resumeNight!=='boolean')return Promise.reject(Error('Expected optional restart recovery boolean'));
+ if(restoringSleep&&(!restoring||!continuous||!resumeNight))return Promise.reject(Error('Invalid saved sleep recovery'));
  if(this.enabled||this.saved&&!restoring)return Promise.reject(Error('Stop the previous wake recovery first'));
  var config;try{config=nightModule.validate(night);}catch(e){return Promise.reject(e);}
  if(config.enabled&&(daily!==true||dry))return Promise.reject(Error('Night mode requires a confirmed day trial'));
@@ -301,7 +313,7 @@ Recovery.prototype.start=function(threshold,dry,daily,night,continuous,restoring
  return this.execute(READ,12000,current).then(function(r){
   if(!current())throw Error('Wake trial stopped');
   var state=decode(r);self.recordState(r,state);
-  if(state!=='awake')throw Error('Start the trial while Art Mode is visibly awake');
+  if(state!==(restoringSleep?'asleep':'awake'))throw Error(restoringSleep?'Saved sleep no longer confirmed':'Start the trial while Art Mode is visibly awake');
   return self.inventory();
  }).then(function(list){
   if(!current()||!self.available())throw Error('Remote monitoring unavailable');
@@ -309,7 +321,20 @@ Recovery.prototype.start=function(threshold,dry,daily,night,continuous,restoring
  }).then(function(){
   if(!current()||!self.available()||!self.remotes.every(function(r){return r.status().policy.connected;}))throw Error('Not all physical remote observers connected');
   return self.listen(gen);
- }).then(function(){if(!current())throw Error('Wake trial stopped');if(self.continuous&&!restoring)self.save({enabled:true,threshold:threshold,night:config});self.started=true;self.nextInventory=self.now()+15000;self.note='Waiting for sensors and confirmed awake Art';self.schedule();return self.status();}).catch(function(e){if(current())self.stop(e.message);throw e;});
+ }).then(function(){
+  if(!current())throw Error('Wake trial stopped');
+  if(!restoringSleep)return;
+  var serial=self.powerSerial;
+  return self.execute(READ,12000,function(){return current()&&self.healthy()&&!self.physicalPause&&self.powerSerial===serial;}).then(function(r){
+   if(!current()||!self.healthy()||self.physicalPause||self.powerSerial!==serial||decode(r)!=='asleep')throw Error('Saved sleep restart verification failed');
+   self.recordState(r,'asleep');self.gate=new Gate();self.gate.state='asleep';self.gate.armed=true;self.gate.history=['asleep'];self.gate.blockReason='';
+   self.history.event('Saved automatic night sleep recovered with fresh sensors and remotes');
+  });
+ }).then(function(){
+  if(!current())throw Error('Wake trial stopped');
+  if(self.continuous&&!restoring)self.save({enabled:true,threshold:threshold,night:config,resumeNight:resumeNight===true});
+  self.started=true;self.nextInventory=self.now()+15000;self.note=restoringSleep?'Recovered automatic night sleep; waiting for motion':'Waiting for sensors and confirmed awake Art';self.schedule();return self.status();
+ }).catch(function(e){if(current())self.stop(e.message,!!restoring);throw e;});
 };
 Recovery.prototype.listen=function(gen){
  var self=this,epoch=++this.sensorEpoch,token=crypto.randomBytes(24).toString('hex'),helper=path.join(__dirname,'..','native','SensorProbe.dll');
@@ -348,7 +373,7 @@ Recovery.prototype.schedule=function(){var self=this;clearTimeout(this.timer);if
 // Only a confirmed awake display closes the previous wake cycle. No retries.
 Recovery.prototype.finishWakeAttempt=function(x){
  if(!x||x.exit_code!==0||x.timed_out)return this.stop('Wake skipped or command failed; trial ended');
- this.sent++;
+ this.sent++;this.history.event('Guarded wake acknowledged');
  if(!this.daily)return this.stop('One guarded power key sent; trial ended');
  if(!this.continuous&&this.sent>=24)return this.stop('24-key day trial limit reached');
  this.awaitingWake=this.now()+30000;this.wakeRootExtended=false;this.note='One guarded power key sent; waiting for confirmed Art wake';
@@ -381,7 +406,7 @@ Recovery.prototype.tick=function(){
   if(!live())throw Error('Monitoring unavailable');
   var state=decode(r);self.recordState(r,state);
   if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'))self.physicalAway=true;
-  if(self.rootGap!==null){self.rootGap=null;self.reconnects++;self.gate.waitSince=null;}
+  if(self.rootGap!==null){self.history.event('Root transport restored');self.rootGap=null;self.reconnects++;self.gate.waitSince=null;}
   if(self.sensorGap!==null&&verify&&self.sensorEpoch===epoch&&self.sensorHealthy()&&!self.sensorConnecting){self.sensorGap=null;self.sensorRetries=0;self.gate.waitSince=null;}
   if(self.checkAwaiting(state)){self.night.clearDwell();return;}
   if(self.physicalPause&&self.physicalAway&&state==='awake'&&self.gate.needAway){self.gate=new Gate();}
@@ -394,16 +419,22 @@ Recovery.prototype.tick=function(){
   if(!wake){
    if(self.sensorGap!==null)self.note+=' · Sensor reconnect pending';
    var n=self.night,light=self.sample?self.sample.light:null;
+   if(state==='asleep'&&n.pending&&self.continuous&&self.saved&&self.gate.armed&&!self.physicalPause&&self.healthy()&&self.rootGap===null&&self.sensorGap===null){
+    if(self.saved.resumeNight){if(!self.history.mark())self.history.event('Night sleep confirmed; checkpoint not available');}
+    else self.history.event('Night sleep confirmed; restart recovery disabled');
+   }
    function nightReady(){return !self.physicalPause&&self.daily&&!self.dry&&self.permitted()&&self.now()<self.until&&live()&&self.healthy()&&self.gate.armed&&self.rootGap===null&&self.sensorGap===null&&self.awaitingWake===null;}
    if(n.observe(state,self.now(),light,nightReady())){
+    self.history.event('Darkness delay complete; native night sleep requested');
     var power=self.gate.lastPower,lightEpoch=n.lightEpoch;
     function sleepGuard(){return self.night===n&&n.config.enabled&&nightReady()&&self.gate.state==='awake'&&self.gate.lastPower===power&&n.lightEpoch===lightEpoch&&self.sample.light<=n.config.threshold;}
     return Promise.resolve().then(function(){return self.execute(nightModule.SLEEP,12000,sleepGuard);}).then(function(x){
-     if(self.enabled&&self.gen===gen&&self.night===n){n.finish(x,self.now());if(!n.config.enabled&&self.saved)self.disableNight();}
+     if(self.enabled&&self.gen===gen&&self.night===n){n.finish(x,self.now());self.history.event(n.note);if(!n.config.enabled&&self.saved)self.disableNight();}
     },function(){if(self.enabled&&self.gen===gen&&self.night===n){n.finish(null,self.now());if(self.saved)self.disableNight();}});
    }
    return;
   }
+  self.history.clear('Wake attempt consumed sleep checkpoint');self.history.event('Guarded wake attempt');
   self.last=new Date().toISOString();
   if(self.dry){self.note='Dry run: would wake now';return self.stop('Dry run confirmed: would wake (no key sent)');}
   // One attempt per confirmed sleep cycle. No retry; day mode requires a confirmed awake interval.

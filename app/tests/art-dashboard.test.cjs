@@ -75,7 +75,7 @@ vm.runInContext(js.slice(js.indexOf('var nativeArtBusy='),js.indexOf('var bootUp
  $('artWakeThreshold').value=0;$('artNightEnabled').checked=true;$('artNightThreshold').value=1;$('artNightDelay').value=90;
  await $('artWakeContinuous').onclick();
  const payload=calls[calls.length-1].payload;
- assert.equal(JSON.stringify(payload),JSON.stringify({action:'start',threshold:0,dry:false,daily:true,night:{enabled:true,threshold:1,delaySeconds:90},continuous:true,confirmed:true}));
+ assert.equal(JSON.stringify(payload),JSON.stringify({action:'start',threshold:0,dry:false,daily:true,night:{enabled:true,threshold:1,delaySeconds:90},continuous:true,confirmed:true,resumeNight:false}));
  await $('artNightStop').onclick();assert.equal(calls[calls.length-1].payload.action,'night-disable');
  await ctx.localArtRun('reload');assert.equal($('localArtPhoto').value,samplePhoto);
  assert(!htmlOnly.includes('id="localArtMatteApply"'));assert(!htmlOnly.includes('id="localArtMattePreview"'));
