@@ -3,6 +3,33 @@ const assert = require('assert').strict;
 const catalog = require('../service/dock-catalog.js');
 
 const hex = s => Buffer.from(s).toString('hex');
+
+// Vetro's own UI is available without a Samsung Home entry, but no background component is launchable.
+{
+    const app = 'vetrotvapp.app', svc = 'vetrotvapp.svc', key = 'app:' + app;
+    const icon = '/opt/usr/apps/vetrotvapp/shared/res/icon.png';
+    const records = ['F|csfs', 'O|d/webapp@svc', 'O|d/webapp@self',
+        'R|' + hex('svc') + '|' + hex('Service') + '|' + hex(svc) + '|0|1',
+        'R|' + hex('self') + '|' + hex('Vetro') + '|' + hex(app) + '|1|0',
+        'A|' + hex(svc) + '|false', 'A|' + hex(app) + '|false',
+        'P|' + hex(app) + '|' + hex(icon)];
+    const parsed = catalog.parse(records.join('\n'));
+    const built = catalog.build(parsed);
+    assert.ok(!built.entries.some(e => e.appId === app || e.appId === svc), 'default row unchanged');
+    assert.deepEqual(built.allApps.filter(e => /^vetrotvapp\./.test(e.appId)).map(e => [e.key, e.label, e.icon]), [[key, 'Vetro', icon]]);
+    const added = catalog.build(parsed, {row: {exact: true, order: [key], hidden: []}});
+    assert.deepEqual(added.entries.map(e => e.appId), [app], 'owner can pin UI to their own row');
+    assert.ok(catalog.tsv(added).includes('vetrotvapp.app'));
+    assert.ok(!catalog.tsv(added).includes('vetrotvapp.svc'));
+    const hidden = catalog.build(parsed, {allAppsHidden: [key]});
+    assert.ok(!hidden.allApps.some(e => e.key === key));
+    assert.ok(hidden.allAppsHidden.some(e => e.key === key));
+    const absent = catalog.parse(records.filter(l => l !== 'A|' + hex(app) + '|false').join('\n'));
+    assert.ok(!catalog.build(absent).allApps.some(e => e.key === key), 'cannot infer install from icon or stale registry');
+    const disabled = catalog.parse(records.map(l => l === 'A|' + hex(app) + '|false' ? 'A|' + hex(app) + '|true' : l).join('\n'));
+    assert.ok(!catalog.build(disabled).allApps.some(e => e.key === key));
+    console.log('PASS Vetro UI launcher tile: opt-in, installed only, service excluded');
+}
 const OUTPUT = [
     'F|csfs', 'O|s/livetv@TVPLUS', 'O|s/livetv@RF', 'O|d/webapp@aaa', 'O|d/webapp@bbb', 'O|d/webapp@hid', 'O|d/webapp@gone', 'O|d/webapp@dup', 'O|s/livetv@WHAT', 'O|junk line', 'O|EOFCOBA',
     'R|' + hex('aaa') + '|' + hex('Netflix') + '|' + hex('org.tizen.netflix-app') + '|0',
@@ -359,3 +386,4 @@ console.log('PASS dock catalog: YouTube wrapper and Cobalt app share Shard claim
     assert.equal(liveOnly.count, 1, 'live-only row with empty registry stays allowed when package DB is not needed');
     console.log('PASS dock catalog: sqlite busy timeout and empty-registry guard');
 })().catch(e => { console.error(e); process.exitCode = 1; });
+

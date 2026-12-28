@@ -179,6 +179,7 @@ var USB_ROW = 'in-usb\tUSB\tusb:' + MY_CONTENTS;
 // A row key: what the user's own order and hidden list refer to (app:<id>, live:<TVPLUS|RF>, source:<type>, tile:<custom tile id>).
 var ROW_KEY = /^(?:app:[A-Za-z0-9_.-]{1,120}|live:[A-Z]{1,12}|source:\d{1,5}|tile:[a-z0-9-]{1,24})$/;
 var VETRO_APP = /^vetrotvapp(\.|$)/;
+var VETRO_UI_APP = 'vetrotvapp.app';
 // The Samsung Home pill always opens csfs. com.samsung.tv.coba.newhome, which an older Vetro started instead where it was installed,
 // is a package of Home components whose app has no entry point (2022 firmware, 2025 update): it started and died, nothing showed
 // (#170, #175, #210). The launcher sends csfs the bundle of Samsung's own Home key where the firmware wants it (SystemLaunch.cs).
@@ -489,6 +490,8 @@ function build(parsed, options) {
         if (!reg) { skipped.push({item: item, reason: 'Not installed'}); return; }
         if (reg.hidden) { skipped.push({item: item, reason: 'Hidden in the registry'}); return; }
         if (!APP_ID.test(reg.appId)) { skipped.push({item: item, reason: 'Unusable app id'}); return; }
+        // The Vetro UI is offered separately in All apps; never expose its service or other components.
+        if (VETRO_APP.test(reg.appId)) return;
         if (uninstalled(reg)) { skipped.push({item: item, reason: 'Not installed'}); return; }
         if (offApps[reg.appId]) { skipped.push({item: item, reason: 'Disabled'}); return; }
         var entry = add(slugify(reg.title), cleanLabel(reg.title, reg.appId), reg.appId, parsed.icons[ident] || parsed.packageIcons[reg.appId]);
@@ -536,6 +539,20 @@ function build(parsed, options) {
         var e = make(slugify(reg.title), cleanLabel(reg.title, reg.appId), reg.appId, parsed.icons[id] || parsed.packageIcons[reg.appId], key);
         pool[key] = e; poolList.push(e);
     });
+    // Vetro's own UI is installed independently of Samsung Home and is not necessarily featured in its registry.
+    // Offer exactly the installed UI, not the service; leave the owner's current row untouched until they add it.
+    if (parsed.installed && parsed.installed[VETRO_UI_APP] && !offApps[VETRO_UI_APP]) {
+        var vetroKey = 'app:' + VETRO_UI_APP;
+        if (!pool[vetroKey]) {
+            var vetroIcon = parsed.packageIcons[VETRO_UI_APP];
+            Object.keys(parsed.registry).some(function (id) {
+                if (parsed.registry[id].appId !== VETRO_UI_APP || !parsed.icons[id]) return false;
+                vetroIcon = vetroIcon || parsed.icons[id]; return true;
+            });
+            var vetroEntry = make('vetro', 'Vetro', VETRO_UI_APP, vetroIcon, vetroKey);
+            pool[vetroKey] = vetroEntry; poolList.push(vetroEntry);
+        }
+    }
     // Every input of the Sources page can be put in the row (hold OK there), whether or not it is on Samsung's row and whatever
     // showHomeSources says (that option only decides whether the sources on Samsung's row arrive in the row by themselves). Made after
     // everything above, so a Home-row source keeps its own slug; the tile is the one that option makes. These belong to the Sources page,
