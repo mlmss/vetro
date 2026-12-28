@@ -414,14 +414,20 @@ var PRE=[
 function rootRules(resolver){resolver=module.exports.dnsGuard.validate(resolver);var list=[];['udp','tcp'].forEach(function(p){var d='-p '+p+' --dport 53';list.push(d+' -d 127.0.0.0/8 -j RETURN',d+' -d '+resolver+' -m owner --uid-owner 99 -j RETURN',d+' -j REDIRECT --to-ports '+PORT);});return list;}
 function prepared(s,tag){
  if(!/^[a-f0-9]{32}$/.test(tag))throw Error('Invalid generation');
- // Bound config inside a single root command; text is validated and base64 encoded.
+ // Transfer and validate the configuration separately from the short daemon launch.
  return PRE+'set -e\nsecure || exit 1\nbackup || exit 1\nclean || exit 1\n'+
  'guard || { echo "DNS Guard not present" >&2; exit 1; }\n'+
  '[ "$(id -u nobody)" = 99 ] || { echo "Expected nobody UID 99" >&2; exit 1; }\n'+
  'echo '+Buffer.from(s).toString('base64')+' | base64 -d > "$B/runtime.new"\n'+
  '[ "$(sha256sum < "$B/runtime.new" | awk \'{print $1}\')" = '+hash(s)+' ] || exit 1\n'+
  '/usr/bin/dnsmasq --test -C "$B/runtime.new"\n'+
- 'mv "$B/runtime.new" "$B/runtime.conf"\nprintf "%s\\n" '+tag+' > "$B/generation"\nprintf "%s\\n" '+hash(s)+' > "$B/digest"\ntouch "$B/owned"\n'+
+ 'mv "$B/runtime.new" "$B/runtime.conf"\nprintf "%s\\n" '+tag+' > "$B/generation"\nprintf "%s\\n" '+hash(s)+' > "$B/digest"\ntouch "$B/owned"\n';
+}
+function startDaemon(tag,digest){
+ if(!/^[a-f0-9]{32}$/.test(tag)||!/^[a-f0-9]{64}$/.test(digest))throw Error('Invalid prepared configuration identity');
+ return PRE+'set -e\nsecure && owned && guard || { echo "Prepared DNS service or Guard unavailable" >&2; exit 1; }\n'+
+ '[ "$(cat "$B/generation")" = '+tag+' ] && [ "$(cat "$B/digest")" = '+digest+' ] && [ "$(sha256sum < "$B/runtime.conf" | awk \'{print $1}\')" = '+digest+' ] || { echo "Prepared DNS configuration changed" >&2; exit 1; }\n'+
+ 'if alive || hook || chain; then echo "Unexpected existing native DNS service or rules" >&2; exit 1; fi\n'+
  'nohup /bin/sh -c \'exec /usr/bin/dnsmasq -k -C "$1" -8 -\' vetro-dns-list-daemon "$B/runtime.conf" </dev/null > "$B/daemon.log" 2>&1 &\necho $! > "$B/pid"\ni=0; while ! nobody && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\n'+
  'nobody || { echo "dnsmasq start or UID 99 verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n';
 }
@@ -466,7 +472,7 @@ function query(host,port,name,kind,tcp){
 function probe(host,port,upstream){var checks=[['vetro-list-health.invalid','health'],['vetro-list-block.invalid','block']];if(upstream)checks.push(['example.com','upstream']);return Promise.all(checks.reduce(function(a,q){return a.concat([query(host,port,q[0],q[1],false),query(host,port,q[0],q[1],true)]);},[]));}
 function Lists(opts){this.file=opts.file;this.execute=opts.execute;this.guard=opts.guard;this.probe=opts.probe||probe;this.download=opts.download||download;this.busy=false;this.note=null;}
 Lists.prototype.read=function(file){try{return config(JSON.parse(fs.readFileSync(file||this.file,'utf8')));}catch(e){if(e.code==='ENOENT')return null;throw Error('DNS list settings unreadable; disable remains available');}};
-Lists.prototype.run=function(s){return this.execute(wrap(s),16000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error(String(r&&(r.stderr||r.stdout)||'DNS list root operation failed').trim().slice(0,600));return String(r.stdout||'');});};
+Lists.prototype.run=function(s){return this.execute(wrap(s),16000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error((r?(r.timed_out?'Root command timed out; ':'')+'exit '+r.exit_code+': '+[r.stdout,r.stderr].filter(Boolean).join(' | ').trim().slice(-600):'DNS list root operation failed'));return String(r.stdout||'');});};
 Lists.prototype.state=async function(c){
  var g=await this.guard.status(),raw=await this.run(statusScript(g.resolver)),pairs={};raw.split('\n').forEach(function(l){var i=l.indexOf('=');if(i>=0)pairs[l.slice(0,i)]=l.slice(i+1);});
  var prepared=!!(pairs.running==='1'&&pairs.owned==='1'),active=!!(c.enabled&&prepared&&pairs.hook==='1'&&pairs.verified==='1'&&pairs.digest===hash(runtime(c,g.resolver))&&g.applied);
@@ -476,9 +482,11 @@ Lists.prototype.status=function(){var c=this.read()||empty();return this.state(c
 Lists.prototype.save=function(next,prior){atomic.write(fs,this.file+'.previous',JSON.stringify(prior),{mode:384});atomic.write(fs,this.file,JSON.stringify(next),{mode:384});};
 Lists.prototype.apply=async function(c,mode){
  var g=await this.guard.status();if(!g.applied)throw Error('Enable and verify DNS Guard first');
- var s=runtime(c,g.resolver),tag=crypto.randomBytes(16).toString('hex'),start=prepared(s,tag);wrap(start);
+ var s=runtime(c,g.resolver),tag=crypto.randomBytes(16).toString('hex'),prepare=prepared(s,tag),start=startDaemon(tag,hash(s));wrap(prepare);wrap(start);
  try{
-  await this.run(start);await this.probe('127.0.0.1',PORT,true);
+  try{await this.run(prepare);}catch(e){throw Error('Configuration preparation: '+e.message);}
+  try{await this.run(start);}catch(e){throw Error('Daemon startup: '+e.message);}
+  await this.probe('127.0.0.1',PORT,true);
   if(mode==='test'){await this.run(stopScript());this.note='Isolated UDP/TCP block and forwarding tests passed; no DNS redirect installed';return;}
   // Recheck the underlying guard before routing any DNS through the daemon.
   var now=await this.guard.status();if(!now.applied||now.resolver!==g.resolver)throw Error('DNS Guard changed');
@@ -521,5 +529,5 @@ Lists.prototype.restore=async function(){
  if(this.busy)return;var c=this.read();if(!c||!c.enabled||!c.autoRestore)return;
  this.busy=true;try{var s=await this.state(c);if(!s.runtime.active){if(!s.runtime.guard)throw Error('DNS Guard not ready');await this.apply(c,'enable');}}finally{this.busy=false;}
 };
-return {Lists:Lists,config:config,compile:compile,rule:rule,textRules:textRules,runtime:runtime,prepared:prepared,activation:activation,stopScript:stopScript,statusScript:statusScript,rootRules:rootRules,packet:packet,answer:answer,empty:empty,hash:hash,SOURCES:SOURCES};
+return {Lists:Lists,config:config,compile:compile,rule:rule,textRules:textRules,runtime:runtime,prepared:prepared,startDaemon:startDaemon,activation:activation,stopScript:stopScript,statusScript:statusScript,rootRules:rootRules,packet:packet,answer:answer,empty:empty,hash:hash,SOURCES:SOURCES};
 }());

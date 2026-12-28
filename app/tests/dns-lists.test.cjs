@@ -18,12 +18,15 @@ assert(conf.includes('server=/safe.sonar.example.com/'+lan));
 assert(!conf.includes('local=/samsungcloudsolution.com/'));
 assert(conf.includes('no-hosts\n')&&conf.includes('no-resolv\n')&&conf.includes('user=nobody\n'));
 assert.throws(()=>m.runtime(c,resolver),/private/);
-let scripts=[m.prepared(conf,tag),m.activation(lan,tag),m.stopScript(),m.stopScript(true),m.statusScript(lan),m.statusScript('')];
+let scripts=[m.prepared(conf,tag),m.activation(lan,tag),m.stopScript(),m.stopScript(true),m.statusScript(lan),m.statusScript(''),m.startDaemon(tag,m.hash(conf))];
 for(const s of scripts){let r=cp.spawnSync('sh',['-n'],{input:s});assert.equal(r.status,0,r.stderr.toString());}
-const prepare=scripts[0], activate=scripts[1];
+const prepare=scripts[0], activate=scripts[1], start=scripts[6];
 assert(prepare.indexOf('backup || exit 1')<prepare.indexOf('clean || exit 1'));
 assert(prepare.includes('dnsmasq --test')&&!prepare.includes('fw -I "$G"'));
-assert(prepare.includes('nohup /bin/sh -c')&&prepare.includes('exec /usr/bin/dnsmasq -k -C "$1" -8 -'));
+assert(!prepare.includes('nohup /bin/sh -c'));
+assert(start.includes('nohup /bin/sh -c')&&start.includes('exec /usr/bin/dnsmasq -k -C "$1" -8 -'));
+assert(start.includes('Prepared DNS configuration changed')&&start.includes(m.hash(conf))&&!start.includes('runtime.new'));
+assert(Buffer.byteLength(start)<5000);
 assert(prepare.includes('last=="-C" && $0==file')&&!prepare.includes('nohup /usr/bin/dnsmasq --keep-in-foreground'));
 
 assert(activate.indexOf('fw -A "$N"')<activate.indexOf('fw -I "$G"'));
@@ -35,12 +38,13 @@ const p=m.packet('vetro-list-health.invalid',1234);
 assert.equal(p.readUInt16BE(0),1234);assert(!m.answer(p,1234,'health'));
 const answer=Buffer.alloc(16);answer.writeUInt16BE(1234);answer[2]=0x81;answer.writeUInt16BE(1,6);Buffer.from([127,0,0,42]).copy(answer,12);assert(m.answer(answer,1234,'health'));assert(!m.answer(answer,1235,'health'));
 answer[3]=3;answer.writeUInt16BE(0,6);assert(m.answer(answer,1234,'block'));
-let active=false,running=false,digest='',guard=true,commands=[],probes=[],badProbe=false;
+let active=false,running=false,digest='',guard=true,commands=[],probes=[],badProbe=false,badStart=false;
 const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})},probe:async(host,port,upstream)=>{probes.push({host,port,upstream});if(badProbe===true||badProbe==='post'&&port===53)throw Error('probe failed');},execute:async(w)=>{
  assert(Buffer.byteLength(w)<64000);let s=Buffer.from(w.split(' ')[1],'base64').toString();commands.push(s);
  assert.equal(cp.spawnSync('sh',['-n'],{input:s}).status,0);
  if(s.includes('echo running='))return {exit_code:0,stdout:'running='+(running?1:0)+'\nhook='+(active?1:0)+'\nchain='+(active?1:0)+'\nowned='+(running?1:0)+'\ndigest='+digest+'\nverified='+(active?1:0)+'\n'};
- if(s.includes('dnsmasq --test')){running=true;active=false;digest=m.hash(conf);return {exit_code:0,stdout:''};}
+ if(s.includes('dnsmasq --test')){assert(!s.includes('nohup /bin/sh -c'));running=false;active=false;digest=m.hash(conf);return {exit_code:0,stdout:''};}
+ if(s.includes('exec /usr/bin/dnsmasq -k -C')){assert(!running&&!active&&digest===m.hash(conf));assert(!s.includes('dnsmasq --test'));if(badStart)return {exit_code:1,stdout:'startup step',stderr:'startup failed'};running=true;return {exit_code:0,stdout:''};}
  if(s.includes('fw -I "$G" 1')){assert(running);assert(probes.some(x=>x.port===15353));active=true;return {exit_code:0,stdout:''};}
  if(s.includes('if hook || chain; then exit 1')){running=false;active=false;return {exit_code:0,stdout:''};}
  throw Error('unexpected script');
@@ -58,6 +62,7 @@ const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})}
  s=await l.action({action:'disable',confirmed:true});assert(!s.runtime.active&&!s.config.enabled);
  s=await l.action({action:'undo',revision:s.revision,confirmed:true});assert(s.runtime.active);
  s=await l.action({action:'disable',confirmed:true});
+ badStart=true;await assert.rejects(l.action({action:'test',revision:s.revision,confirmed:true,config:c}),/Daemon startup: exit 1: startup step \| startup failed; DNS Guard fallback restored/);assert(!running&&!active);badStart=false;
  badProbe=true;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
  badProbe='post';await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
  badProbe=false;guard=false;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/Guard/);assert(!running&&!active);
