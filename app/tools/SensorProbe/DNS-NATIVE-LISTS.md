@@ -18,3 +18,7 @@ Parser, exact and suffix logic, specific allow overrides, protected domains, bou
 ## Native daemon startup fix
 Backup: backup/pre-dnsmasq-start-fix-2026-12-28 (2ab7537748c4112aac71464fb77f8a4b0cfd1fde).
 On the target firmware, the native long-option background launch failed after a successful configuration syntax check. The user verified the short-option foreground start and then the equivalent detached launch via nohup /bin/sh -c. Both TCP and UDP were listening only on loopback; the service dropped to UID 99. The launch now uses that tested short form with startup logging (no query logging). Process identity requires the known executable and the exact separate -C argument, also recognizing the old exact long argument for cleanup. Wait up to three seconds for privilege drop. No firewall rules, list selection, Art Mode or DNS Guard behavior changed. The full isolated DNS query and redirect verification is still required on the physical TV.
+
+## Dashboard initialization fix
+Backup: backup/pre-dns-list-dashboard-fix-2026-12-28 (b6a48e6db5952218e51e8eb708c26e01aefbd66e).
+The list controller was accidentally scoped inside switchPanel, making its variables invisible to loadDns and resetting unsaved edits on navigation. Move the entire controller to the top-level dashboard initialization, before panel callbacks. The full-dashboard VM test opens DNS, loads the catalog, downloads a mocked list, selects it and navigates away and back with unsaved edits. No changes to the DNS backend, firewall, Art Mode or CEC. Physical DNS service testing is still pending.

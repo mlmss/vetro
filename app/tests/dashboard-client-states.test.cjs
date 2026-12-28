@@ -409,5 +409,26 @@ process.on('exit', code => { if (code === 0 && !finished) { console.error('FAIL 
     assert.match(el('componentProgress').textContent, /Refresh failed: offline/);
     delete fault['GET /apps?refresh=1'];
     console.log('PASS the drawer refresh failure survives a drawer that was replaced meanwhile');
+    // Native list controls must be initialized globally, not on each panel switch.
+    response['GET /dns-lists'] = {config: {enabled: false, autoRestore: false, custom: [], allow: [], sources: {}, selected: []}, revision: 'r1', catalog: [{id: 'amazon', label: 'Amazon'}], summary: {block: [], protected: []}, runtime: {guard: true, active: false}};
+    response['POST /dns-lists'] = {rules: ['example.invalid'], hash: 'test', updated: 'test'};
+    assert.equal(sandbox.dnsListDirty, false);
+    assert.doesNotThrow(() => sandbox.switchPanel('dns'));
+    await tick();
+    assert.match(el('dnsListSources').innerHTML, /data-native-download="amazon"/);
+    assert.equal(el('dnsListSave').disabled, false);
+    el('dnsListSources').onclick({target: {closest: () => ({dataset: {nativeDownload: 'amazon'}})}});
+    await tick();
+    assert.equal(sandbox.dnsListDirty, true);
+    el('dnsListSources').onchange({target: {dataset: {nativeSelect: 'amazon'}, checked: true}});
+    assert.equal(sandbox.dnsListDraft.selected.join(','), 'amazon');
+    const listReads = fetched('/dns-lists').length;
+    sandbox.switchPanel('apps');
+    sandbox.switchPanel('dns');
+    await tick();
+    assert.equal(sandbox.dnsListDraft.selected.join(','), 'amazon');
+    assert.equal(fetched('/dns-lists').length, listReads, 'unsaved changes survive panel navigation');
+    console.log('PASS native DNS lists load, download, select and preserve draft across navigation');
+
     finished = true;
 })().catch(e => { console.error(e); process.exit(1); });
