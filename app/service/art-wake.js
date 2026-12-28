@@ -103,8 +103,8 @@ Recovery.prototype.status=function(){return {continuous:this.continuous,saved:th
 function boundedOutput(v){var q=String(v||'').trim();return q.length>2048?q.slice(0,2048)+' [truncated]':q;}
 Recovery.prototype.recordState=function(r,state){
  this.latestNative={state:photoState(r),at:this.now()};
- if(!this.trace.length||this.trace[this.trace.length-1].state!==state)this.history.event('Native state: '+state);
  if(state==='awake'||state==='other'||state==='unknown')this.history.clear('Sleep checkpoint invalidated: '+state);
+ if(!this.trace.length||this.trace[this.trace.length-1].state!==state)this.history.event('Native state: '+state);
  var sample={state:state,exit:r&&typeof r.exit_code==='number'?r.exit_code:null,timedOut:!!(r&&r.timed_out),stdout:boundedOutput(r&&r.stdout),stderr:boundedOutput(r&&r.stderr)};
  var previous=this.trace[this.trace.length-1],now=new Date().toISOString();
  if(previous&&previous.state===sample.state&&previous.exit===sample.exit&&previous.timedOut===sample.timedOut&&previous.stdout===sample.stdout&&previous.stderr===sample.stderr){
@@ -334,7 +334,7 @@ Recovery.prototype.start=function(threshold,dry,daily,night,continuous,restoring
   if(!current())throw Error('Wake trial stopped');
   if(self.continuous&&!restoring)self.save({enabled:true,threshold:threshold,night:config,resumeNight:resumeNight===true});
   self.started=true;self.nextInventory=self.now()+15000;self.note=restoringSleep?'Recovered automatic night sleep; waiting for motion':'Waiting for sensors and confirmed awake Art';self.schedule();return self.status();
- }).catch(function(e){if(current())self.stop(e.message,!!restoring);throw e;});
+ }).catch(function(e){if(current())self.stop(e.message,!!restoringSleep);throw e;});
 };
 Recovery.prototype.listen=function(gen){
  var self=this,epoch=++this.sensorEpoch,token=crypto.randomBytes(24).toString('hex'),helper=path.join(__dirname,'..','native','SensorProbe.dll');

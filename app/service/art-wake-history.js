@@ -1,6 +1,13 @@
 'use strict';
 // Local opt-in sleep provenance, never a generic persisted armed gate.
-var fs=require('fs'),atomic=require('./atomic-file.js');
+var fs=require('fs'),path=require('path');
+// Flush the provenance before a possible power transition; atomic rename alone
+// does not ensure the manual-off invalidation has reached persistent storage.
+function durable(file,data){
+ var tmp=file+'.tmp',fd=null,dir=null;
+ try{fd=fs.openSync(tmp,'w',384);fs.fchmodSync(fd,384);fs.writeFileSync(fd,data);fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);dir=fs.openSync(path.dirname(file),'r');fs.fsyncSync(dir);fs.closeSync(dir);dir=null;}
+ finally{if(fd!==null)try{fs.closeSync(fd);}catch(e){}if(dir!==null)try{fs.closeSync(dir);}catch(e){}try{fs.unlinkSync(tmp);}catch(e){}}
+}
 function History(file,boot,clock){
  this.file=file;this.clock=clock||Date.now;this.error=null;this.data={boot:null,checkpoint:null,events:[]};
  if(file){try{var d=JSON.parse(fs.readFileSync(file,'utf8'));if(d&&Array.isArray(d.events))this.data={boot:d.boot||null,checkpoint:d.checkpoint||null,events:d.events.slice(-80)};}catch(e){if(e.code!=='ENOENT')this.error='Wake history unreadable';}}
@@ -9,7 +16,7 @@ function History(file,boot,clock){
 }
 History.prototype.write=function(){
  if(!this.file)return false;
- try{atomic.write(fs,this.file,JSON.stringify(this.data),{mode:384});this.error=null;return true;}catch(e){this.error='Wake history could not be saved';this.data.checkpoint=null;try{fs.unlinkSync(this.file);}catch(x){}return false;}
+ try{durable(this.file,JSON.stringify(this.data));this.error=null;return true;}catch(e){this.error='Wake history could not be saved';this.data.checkpoint=null;try{fs.unlinkSync(this.file);}catch(x){}return false;}
 };
 History.prototype.event=function(message){
  this.data.events.push({time:new Date(this.clock()).toISOString(),event:String(message).slice(0,180)});this.data.events=this.data.events.slice(-80);return this.write();
