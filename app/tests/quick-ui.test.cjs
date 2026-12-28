@@ -32,6 +32,7 @@ const sandbox={document:{getElementById:el,querySelectorAll:()=>[],querySelector
   else if(url==='/keep-removed'){keepPost=body;data={ok:true,enabled:body.action==='enable'?true:body.action==='disable'?false:true,packages:body.action==='allow'?['MCmYXNxgcu']:['org.tizen.primevideo','MCmYXNxgcu'],last:{source:{ids:[],changed:true,error:null}},history:[]};}
   else if(url==='/wins'&&!body)data={ts:1,wins:{firmware:{status:'off',value:1},quickboot:{status:'off'},multiscreen:{status:'on',running:false},ambient:{status:'partial',running:true,chosen:true},telemetry:{status:'on',running:0,brakes:3,chosen:true,dnsBlocked:false},airplay:{status:'off',running:true}}};
   else if(url==='/wins')data={id:body.id,changed:true,status:body.on?'on':'off',previous:1,value:body.on?0:1};
+  else if(url==='/dns-lists')data={config:{enabled:true},runtime:{active:true},summary:{block:['example.invalid']}};
   else if(url==='/dns')data={enabled:false,applied:false,domains:[],resolvers:[]};
   else if(url==='/leftovers'&&!body)data={files:[{name:'old.wgt',size:2048,isPackage:true},{name:'device-profile.xml',size:10,isPackage:false}],packageBytes:2048,storageBefore:{availableBytes:1048576*900},errors:[],
   extras:[{kind:'log',label:'Old network logs',path:'/opt/usr/data/network/inm-manager.log.0',size:1052672},{kind:'webcache',label:'Web app caches (closed apps)',path:'/opt/usr/home/owner/apps_rw/AAAAAAAAAA/data/Code Cache',size:12288}],
@@ -62,7 +63,7 @@ const tick=()=>new Promise(r=>setImmediate(r));
  assert.match(memory,/Partly done · Samsung started it again/,'chosen but running again is shown as partly done');assert.doesNotMatch(memory,/data-win-switch="ambient" checked/);
  const tracking=el('quickTracking').innerHTML;
  assert.match(tracking,/<h3>Stop viewing-data collection<\/h3>/);assert.match(tracking,/data-win-switch="telemetry" checked/,'collection services stopped: the switch is on');assert.ok(!/data-service/.test(tracking.split('<details')[0]),'the state chip names no Samsung process');
- assert.match(tracking,/Uploads can resume · turn on Enable DNS blocking/,'the DNS entry is not applied: the state says so');assert.match(tracking,/lcprd1\.samsungcloudsolution\.net/);
+ assert.match(tracking,/Legacy DNS block not verified · review native DNS rules/,'the DNS entry is not applied: the state says so');assert.match(tracking,/lcprd1\.samsungcloudsolution\.net/);
  assert.match(tracking,/Disable advertising and tracking services/);assert.match(tracking,/Partly done · 2 of 3 components still enabled/,'the Smart Hub ad agent (role keep) is not a member');
  assert.doesNotMatch(tracking,/coba\.adagent/);
  assert.match(voice,/Disable all voice assistants/);assert.match(voice,/Partly done · 4 of 5 components still enabled/,'the assistant hub is a member of the all-in switch');
@@ -74,7 +75,13 @@ const tick=()=>new Promise(r=>setImmediate(r));
  assert.doesNotMatch(html,/quick wins applied|quickScore/,'no progress counter');
  assert.doesNotMatch(html,/quickPrivacy|Disable viewing-data tracking/,'one Advertising and tracking section: the ACR switch is covered by the all-in switch');
  assert.equal((tracking.match(/data-quick-toggle=/g)||[]).length,1,'a single tracking group switch');
- assert.match(tracking,/No domains saved/);assert.match(tracking,/data-quick-open="dns"/,'the domain filter sits with the tracking switch');
+ assert.match(tracking,/Active · 1 rules/);assert.doesNotMatch(tracking,/data-dns-switch/);assert.match(tracking,/data-quick-open="dns"/,'the domain filter sits with the tracking switch');
+ assert.ok(html.indexOf('Native DNS filter lists')<html.indexOf('id="dnsNetworkDetails"'));
+ assert.match(html,/<details class="panel" id="dnsNetworkDetails">/);
+ assert.match(html,/<details class="panel" id="dnsLegacyDetails">/);
+ sandbox.dnsState({enabled:true,applied:true,domains:['example.invalid'],resolvers:[]});
+ assert.equal(el('dnsLegacyWarning').hidden,false);assert.match(el('dnsLegacyWarning').textContent,/override native Allowlist/);
+ sandbox.dnsState({enabled:false,applied:false,domains:[],resolvers:[]});assert.equal(el('dnsLegacyWarning').hidden,true);
  assert.match(el('quickStorage').innerHTML,/3 items · 1 MiB can be cleared/,'packages, logs and caches are one count');
  assert.match(el('quickStorage').innerHTML,/Install packages · 1 · 2 KiB/);assert.match(el('quickStorage').innerHTML,/Old network logs · 1/);assert.match(el('quickStorage').innerHTML,/AAAAAAAAAA\/data\/Code Cache/,'the list shows where each item is');
  const sw={dataset:{quickToggle:'alexa'},checked:true};el('quick').onchange({target:sw});
