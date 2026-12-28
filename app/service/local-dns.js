@@ -483,6 +483,7 @@ Lists.prototype.apply=async function(c,mode){
   // Recheck the underlying guard before routing any DNS through the daemon.
   var now=await this.guard.status();if(!now.applied||now.resolver!==g.resolver)throw Error('DNS Guard changed');
   await this.run(activation(g.resolver,tag));await this.probe(g.resolver,53,false);
+  var verified=await this.guard.status();if(!verified.applied||verified.resolver!==g.resolver)throw Error('Base DNS Guard verification failed after activation');
   this.note='Local DNS filter verified over UDP and TCP';
  }catch(e){try{await this.run(stopScript(true));}catch(x){throw Error(e.message+'; automatic cleanup not confirmed: '+x.message);}throw Error(e.message+'; DNS Guard fallback restored');}
 };

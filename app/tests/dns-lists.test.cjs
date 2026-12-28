@@ -33,7 +33,7 @@ assert.equal(p.readUInt16BE(0),1234);assert(!m.answer(p,1234,'health'));
 const answer=Buffer.alloc(16);answer.writeUInt16BE(1234);answer[2]=0x81;answer.writeUInt16BE(1,6);Buffer.from([127,0,0,42]).copy(answer,12);assert(m.answer(answer,1234,'health'));assert(!m.answer(answer,1235,'health'));
 answer[3]=3;answer.writeUInt16BE(0,6);assert(m.answer(answer,1234,'block'));
 let active=false,running=false,digest='',guard=true,commands=[],probes=[],badProbe=false;
-const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})},probe:async(host,port,upstream)=>{probes.push({host,port,upstream});if(badProbe)throw Error('probe failed');},execute:async(w)=>{
+const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})},probe:async(host,port,upstream)=>{probes.push({host,port,upstream});if(badProbe===true||badProbe==='post'&&port===53)throw Error('probe failed');},execute:async(w)=>{
  assert(Buffer.byteLength(w)<64000);let s=Buffer.from(w.split(' ')[1],'base64').toString();commands.push(s);
  assert.equal(cp.spawnSync('sh',['-n'],{input:s}).status,0);
  if(s.includes('echo running='))return {exit_code:0,stdout:'running='+(running?1:0)+'\nhook='+(active?1:0)+'\nchain='+(active?1:0)+'\nowned='+(running?1:0)+'\ndigest='+digest+'\nverified='+(active?1:0)+'\n'};
@@ -56,6 +56,7 @@ const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})}
  s=await l.action({action:'undo',revision:s.revision,confirmed:true});assert(s.runtime.active);
  s=await l.action({action:'disable',confirmed:true});
  badProbe=true;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
+ badProbe='post';await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
  badProbe=false;guard=false;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/Guard/);assert(!running&&!active);
  console.log('Native DNS lists: suffix/allow rules, protected domains, bounded input, shell syntax, isolated probe, backup, undo, no-op, guard prerequisite, abort and fallback passed');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));
