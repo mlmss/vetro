@@ -2,7 +2,7 @@
 const assert=require('assert').strict, fs=require('fs'), os=require('os'), path=require('path');
 const {Recovery,READ,GUARD}=require('../service/art-wake.js');
 const {SLEEP}=require('../service/art-night.js');
-const {History}=require('../service/art-wake-history.js');
+const {History}=require('../service/art-wake.js');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-restart-'));
 const awake={exit_code:0,stdout:'[memory] memory/appfw/current_fullscreen_appid = String: org.tizen.art-app\n[memory] memory/pm/state = Int32: 1\ns "fullpower"\ni 4\ni 1\ns "lcdon"'};
 const asleep={exit_code:0,stdout:awake.stdout.replace('Int32: 1','Int32: 4').replace('fullpower','lowpower').replace('i 1\ns "lcdon"','i 0\ns "suspend"')};
