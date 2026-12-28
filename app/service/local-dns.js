@@ -403,7 +403,8 @@ var PRE=[
  'hook(){ fw -C "$G" -j "$N" >/dev/null 2>&1; }',
  'chain(){ fw -S "$N" >/dev/null 2>&1; }',
  'owned(){ [ -f "$B/owned" ] && [ ! -L "$B/owned" ]; }',
- 'alive(){ [ -f "$B/pid" ] || return 1; p=$(cat "$B/pid"); case "$p" in ""|*[!0-9]*) return 1;; esac; [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null && [ "$(readlink /proc/"$p"/exe)" = "/usr/bin/dnsmasq" ] && tr "\\000" "\\n" </proc/"$p"/cmdline | awk -v file="$B/runtime.conf" \'(last=="-C" && $0==file) || $0=="--conf-file="file {found=1} {last=$0} END {exit !found}\'; }',
+ 'identity(){ p=$1; case "$p" in ""|*[!0-9]*) return 1;; esac; [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null && [ "$(readlink /proc/"$p"/exe)" = "/usr/bin/dnsmasq" ] && tr "\\000" "\\n" </proc/"$p"/cmdline | awk -v file="$B/runtime.conf" \'(last=="-C" && $0==file) || $0=="--conf-file="file {found=1} {last=$0} END {exit !found}\'; }',
+ 'alive(){ for f in "$B/dnsmasq.pid" "$B/pid"; do if [ -f "$f" ] && [ ! -L "$f" ] && identity "$(cat "$f")"; then return 0; fi; done; return 1; }',
  'nobody(){ alive && [ "$(awk \'/^Uid:/{print $3}\' /proc/"$p"/status)" = 99 ]; }',
  'unhook(){ while hook; do fw -D "$G" -j "$N" || return 1; done; }',
  'backup(){ s=$(mktemp -d "$B/backup.XXXXXX") && iptables-save -t nat > "$s/nat.save" && { [ ! -f "$B/runtime.conf" ] || cp "$B/runtime.conf" "$s/runtime.conf"; }; }',
@@ -428,8 +429,11 @@ function startDaemon(tag,digest){
  return PRE+'set -e\nsecure && owned && guard || { echo "Prepared DNS service or Guard unavailable" >&2; exit 1; }\n'+
  '[ "$(cat "$B/generation")" = '+tag+' ] && [ "$(cat "$B/digest")" = '+digest+' ] && [ "$(sha256sum < "$B/runtime.conf" | awk \'{print $1}\')" = '+digest+' ] || { echo "Prepared DNS configuration changed" >&2; exit 1; }\n'+
  'if alive || hook || chain; then echo "Unexpected existing native DNS service or rules" >&2; exit 1; fi\n'+
- 'nohup /bin/sh -c \'exec /usr/bin/dnsmasq -k -C "$1" -8 -\' vetro-dns-list-daemon "$B/runtime.conf" </dev/null > "$B/daemon.log" 2>&1 &\necho $! > "$B/pid"\ni=0; while ! nobody && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\n'+
- 'nobody || { echo "dnsmasq start or UID 99 verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n';
+ 'rm -f "$B/pid" "$B/dnsmasq.pid"\n'+
+ '/usr/bin/dnsmasq -C "$B/runtime.conf" -8 "$B/daemon.log" || { echo "Native dnsmasq daemon start failed" >&2; tail -c 1000 "$B/daemon.log" >&2; exit 1; }\n'+
+ 'i=0; while ! nobody && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\n'+
+ 'nobody || { echo "dnsmasq PID file, identity or UID 99 verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n'+
+ 'printf "%s\\n" "$p" > "$B/pid"\n';
 }
 function activation(resolver,tag){
  if(!/^[a-f0-9]{32}$/.test(tag))throw Error('Invalid generation');

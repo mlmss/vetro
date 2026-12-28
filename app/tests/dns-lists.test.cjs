@@ -24,7 +24,9 @@ const prepare=scripts[0], activate=scripts[1], start=scripts[6];
 assert(prepare.indexOf('backup || exit 1')<prepare.indexOf('clean || exit 1'));
 assert(prepare.includes('dnsmasq --test')&&!prepare.includes('fw -I "$G"'));
 assert(!prepare.includes('nohup /bin/sh -c'));
-assert(start.includes('nohup /bin/sh -c')&&start.includes('exec /usr/bin/dnsmasq -k -C "$1" -8 -'));
+assert(start.includes('/usr/bin/dnsmasq -C "$B/runtime.conf" -8 "$B/daemon.log"')&&!start.includes('nohup /bin/sh -c')&&!start.includes('dnsmasq -k'));
+assert(start.includes('for f in "$B/dnsmasq.pid" "$B/pid"')&&start.includes('identity "$(cat "$f")"'));
+assert(m.stopScript(true).includes('for f in "$B/dnsmasq.pid" "$B/pid"')); 
 assert(start.includes('Prepared DNS configuration changed')&&start.includes(m.hash(conf))&&!start.includes('runtime.new'));
 assert(Buffer.byteLength(start)<5000);
 assert(prepare.includes('last=="-C" && $0==file')&&!prepare.includes('nohup /usr/bin/dnsmasq --keep-in-foreground'));
@@ -44,7 +46,7 @@ const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})}
  assert.equal(cp.spawnSync('sh',['-n'],{input:s}).status,0);
  if(s.includes('echo running='))return {exit_code:0,stdout:'running='+(running?1:0)+'\nhook='+(active?1:0)+'\nchain='+(active?1:0)+'\nowned='+(running?1:0)+'\ndigest='+digest+'\nverified='+(active?1:0)+'\n'};
  if(s.includes('dnsmasq --test')){assert(!s.includes('nohup /bin/sh -c'));running=false;active=false;digest=m.hash(conf);return {exit_code:0,stdout:''};}
- if(s.includes('exec /usr/bin/dnsmasq -k -C')){assert(!running&&!active&&digest===m.hash(conf));assert(!s.includes('dnsmasq --test'));if(badStart)return {exit_code:1,stdout:'startup step',stderr:'startup failed'};running=true;return {exit_code:0,stdout:''};}
+ if(s.includes('/usr/bin/dnsmasq -C "$B/runtime.conf" -8 "$B/daemon.log"')){assert(!running&&!active&&digest===m.hash(conf));assert(!s.includes('dnsmasq --test'));if(badStart)return {exit_code:1,stdout:'startup step',stderr:'startup failed'};running=true;return {exit_code:0,stdout:''};}
  if(s.includes('fw -I "$G" 1')){assert(running);assert(probes.some(x=>x.port===15353));active=true;return {exit_code:0,stdout:''};}
  if(s.includes('if hook || chain; then exit 1')){running=false;active=false;return {exit_code:0,stdout:''};}
  throw Error('unexpected script');
