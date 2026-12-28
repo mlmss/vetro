@@ -403,7 +403,7 @@ var PRE=[
  'hook(){ fw -C "$G" -j "$N" >/dev/null 2>&1; }',
  'chain(){ fw -S "$N" >/dev/null 2>&1; }',
  'owned(){ [ -f "$B/owned" ] && [ ! -L "$B/owned" ]; }',
- 'alive(){ [ -f "$B/pid" ] || return 1; p=$(cat "$B/pid"); case "$p" in ""|*[!0-9]*) return 1;; esac; [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null && [ "$(readlink /proc/"$p"/exe)" = "/usr/bin/dnsmasq" ] && tr "\\000" "\\n" </proc/"$p"/cmdline | grep -Fx -- "--conf-file=$B/runtime.conf" >/dev/null; }',
+ 'alive(){ [ -f "$B/pid" ] || return 1; p=$(cat "$B/pid"); case "$p" in ""|*[!0-9]*) return 1;; esac; [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null && [ "$(readlink /proc/"$p"/exe)" = "/usr/bin/dnsmasq" ] && tr "\\000" "\\n" </proc/"$p"/cmdline | awk -v file="$B/runtime.conf" \'(last=="-C" && $0==file) || $0=="--conf-file="file {found=1} {last=$0} END {exit !found}\'; }',
  'nobody(){ alive && [ "$(awk \'/^Uid:/{print $3}\' /proc/"$p"/status)" = 99 ]; }',
  'unhook(){ while hook; do fw -D "$G" -j "$N" || return 1; done; }',
  'backup(){ s=$(mktemp -d "$B/backup.XXXXXX") && iptables-save -t nat > "$s/nat.save" && { [ ! -f "$B/runtime.conf" ] || cp "$B/runtime.conf" "$s/runtime.conf"; }; }',
@@ -420,10 +420,10 @@ function prepared(s,tag){
  '[ "$(id -u nobody)" = 99 ] || { echo "Expected nobody UID 99" >&2; exit 1; }\n'+
  'echo '+Buffer.from(s).toString('base64')+' | base64 -d > "$B/runtime.new"\n'+
  '[ "$(sha256sum < "$B/runtime.new" | awk \'{print $1}\')" = '+hash(s)+' ] || exit 1\n'+
- '/usr/bin/dnsmasq --test --conf-file="$B/runtime.new"\n'+
+ '/usr/bin/dnsmasq --test -C "$B/runtime.new"\n'+
  'mv "$B/runtime.new" "$B/runtime.conf"\nprintf "%s\\n" '+tag+' > "$B/generation"\nprintf "%s\\n" '+hash(s)+' > "$B/digest"\ntouch "$B/owned"\n'+
- 'nohup /usr/bin/dnsmasq --keep-in-foreground --conf-file="$B/runtime.conf" </dev/null > "$B/daemon.log" 2>&1 &\necho $! > "$B/pid"\nsleep 1\n'+
- 'nobody || { tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n';
+ 'nohup /bin/sh -c \'exec /usr/bin/dnsmasq -k -C "$1" -8 -\' vetro-dns-list-daemon "$B/runtime.conf" </dev/null > "$B/daemon.log" 2>&1 &\necho $! > "$B/pid"\ni=0; while ! nobody && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\n'+
+ 'nobody || { echo "dnsmasq start or UID 99 verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n';
 }
 function activation(resolver,tag){
  if(!/^[a-f0-9]{32}$/.test(tag))throw Error('Invalid generation');

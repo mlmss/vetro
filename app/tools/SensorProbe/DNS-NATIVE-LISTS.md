@@ -13,3 +13,8 @@ Optional startup restoration is off by default. When explicitly enabled it waits
 
 ## Tests
 Parser, exact and suffix logic, specific allow overrides, protected domains, bounded inputs, root shell syntax, isolated and post-redirect probe sequence, simulated root failure cleanup, guarded activation, backup/undo and idempotency; base Guard simulated first-jump ownership and disable refusal. Existing Art and UI source checks run unchanged. Physical dnsmasq execution, kernel redirect, actual playback, overnight standby and device-specific firmware privilege transitions remain unverified until tested on the TV.
+
+
+## Native daemon startup fix
+Backup: backup/pre-dnsmasq-start-fix-2026-12-28 (2ab7537748c4112aac71464fb77f8a4b0cfd1fde).
+On the target firmware, the native long-option background launch failed after a successful configuration syntax check. The user verified the short-option foreground start and then the equivalent detached launch via nohup /bin/sh -c. Both TCP and UDP were listening only on loopback; the service dropped to UID 99. The launch now uses that tested short form with startup logging (no query logging). Process identity requires the known executable and the exact separate -C argument, also recognizing the old exact long argument for cleanup. Wait up to three seconds for privilege drop. No firewall rules, list selection, Art Mode or DNS Guard behavior changed. The full isolated DNS query and redirect verification is still required on the physical TV.

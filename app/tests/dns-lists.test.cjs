@@ -23,6 +23,9 @@ for(const s of scripts){let r=cp.spawnSync('sh',['-n'],{input:s});assert.equal(r
 const prepare=scripts[0], activate=scripts[1];
 assert(prepare.indexOf('backup || exit 1')<prepare.indexOf('clean || exit 1'));
 assert(prepare.includes('dnsmasq --test')&&!prepare.includes('fw -I "$G"'));
+assert(prepare.includes('nohup /bin/sh -c')&&prepare.includes('exec /usr/bin/dnsmasq -k -C "$1" -8 -'));
+assert(prepare.includes('last=="-C" && $0==file')&&!prepare.includes('nohup /usr/bin/dnsmasq --keep-in-foreground'));
+
 assert(activate.indexOf('fw -A "$N"')<activate.indexOf('fw -I "$G"'));
 assert(activate.includes('--uid-owner 99')&&activate.includes('--to-ports 15353')&&activate.includes('unhook'));
 assert(!activate.includes('iptables -F OUTPUT')&&!activate.includes('8.8.8.8'));
