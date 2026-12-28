@@ -490,61 +490,72 @@ function probe(host,port,upstream){var checks=[['vetro-list-health.invalid','hea
 function Lists(opts){this.file=opts.file;this.execute=opts.execute;this.guard=opts.guard;this.probe=opts.probe||probe;this.download=opts.download||download;this.busy=false;this.note=null;}
 Lists.prototype.read=function(file){try{return config(JSON.parse(fs.readFileSync(file||this.file,'utf8')));}catch(e){if(e.code==='ENOENT')return null;throw Error('DNS list settings unreadable; disable remains available');}};
 Lists.prototype.run=function(s){return this.execute(wrap(s),16000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error((r?(r.timed_out?'Root command timed out; ':'')+'exit '+r.exit_code+': '+[r.stdout,r.stderr].filter(Boolean).join(' | ').trim().slice(-600):'DNS list root operation failed'));return String(r.stdout||'');});};
-Lists.prototype.state=async function(c){
- var g=await this.guard.status(),raw=await this.run(statusScript(g.resolver)),pairs={};raw.split('\n').forEach(function(l){var i=l.indexOf('=');if(i>=0)pairs[l.slice(0,i)]=l.slice(i+1);});
- var prepared=!!(pairs.running==='1'&&pairs.owned==='1'),active=!!(c.enabled&&prepared&&pairs.hook==='1'&&pairs.verified==='1'&&pairs.digest===hash(runtime(c,g.resolver))&&g.applied);
- return {config:c,revision:hash(JSON.stringify(c)),backupAvailable:fs.existsSync(this.file+'.previous'),catalog:SOURCES,summary:compile(c),runtime:{prepared:prepared,hook:pairs.hook==='1',chain:pairs.chain==='1',active:active,guard:g.applied,upstream:g.resolver},note:this.note};
+Lists.prototype.state=function(c){
+ var self=this;return this.guard.status().then(function(g){return self.run(statusScript(g.resolver)).then(function(raw){var pairs={};raw.split('\n').forEach(function(l){var i=l.indexOf('=');if(i>=0)pairs[l.slice(0,i)]=l.slice(i+1);});
+  var prepared=!!(pairs.running==='1'&&pairs.owned==='1'),active=!!(c.enabled&&prepared&&pairs.hook==='1'&&pairs.verified==='1'&&pairs.digest===hash(runtime(c,g.resolver))&&g.applied);
+  return {config:c,revision:hash(JSON.stringify(c)),backupAvailable:fs.existsSync(self.file+'.previous'),catalog:SOURCES,summary:compile(c),runtime:{prepared:prepared,hook:pairs.hook==='1',chain:pairs.chain==='1',active:active,guard:g.applied,upstream:g.resolver},note:self.note};
+ });});
 };
 Lists.prototype.status=function(){var c=this.read()||empty();return this.state(c);};
 Lists.prototype.save=function(next,prior){atomic.write(fs,this.file+'.previous',JSON.stringify(prior),{mode:384});atomic.write(fs,this.file,JSON.stringify(next),{mode:384});};
-Lists.prototype.apply=async function(c,mode){
- var g=await this.guard.status();if(!g.applied)throw Error('Enable and verify DNS Guard first');
- var s=runtime(c,g.resolver),tag=crypto.randomBytes(16).toString('hex'),prepare=prepared(s,tag),start=startDaemon(tag,hash(s));wrap(prepare);wrap(start);
- try{
-  try{await this.run(prepare);}catch(e){throw Error('Configuration preparation: '+e.message);}
-  try{await this.run(start);}catch(e){throw Error('Daemon startup: '+e.message);}
-  await this.probe('127.0.0.1',PORT,true);
-  if(mode==='test'){await this.run(stopScript());this.note='Isolated UDP/TCP block and forwarding tests passed; no DNS redirect installed';return;}
-  // Recheck the underlying guard before routing any DNS through the daemon.
-  var now=await this.guard.status();if(!now.applied||now.resolver!==g.resolver)throw Error('DNS Guard changed');
-  try{await this.run(activation(g.resolver,tag));}catch(e){throw Error('Firewall activation: '+e.message); }await this.probe(g.resolver,53,true);
-  var verified=await this.guard.status();if(!verified.applied||verified.resolver!==g.resolver)throw Error('Base DNS Guard verification failed after activation');
-  this.note='Local DNS filter verified over UDP and TCP';
- }catch(e){try{await this.run(stopScript(true));}catch(x){throw Error(e.message+'; automatic cleanup not confirmed: '+x.message);}throw Error(e.message+'; DNS Guard fallback restored');}
+Lists.prototype.apply=function(c,mode){
+ var self=this;return this.guard.status().then(function(g){
+  if(!g.applied)throw Error('Enable and verify DNS Guard first');
+  var s=runtime(c,g.resolver),tag=crypto.randomBytes(16).toString('hex'),prepare=prepared(s,tag),start=startDaemon(tag,hash(s));wrap(prepare);wrap(start);
+  return Promise.resolve().then(function(){return self.run(prepare);}).catch(function(e){throw Error('Configuration preparation: '+e.message);}).then(function(){
+   return self.run(start).catch(function(e){throw Error('Daemon startup: '+e.message);});
+  }).then(function(){return self.probe('127.0.0.1',PORT,true);}).then(function(){
+   if(mode==='test')return self.run(stopScript()).then(function(){self.note='Isolated UDP/TCP block and forwarding tests passed; no DNS redirect installed';});
+   return self.guard.status().then(function(now){
+    if(!now.applied||now.resolver!==g.resolver)throw Error('DNS Guard changed');
+    return self.run(activation(g.resolver,tag)).catch(function(e){throw Error('Firewall activation: '+e.message);});
+   }).then(function(){return self.probe(g.resolver,53,true);}).then(function(){return self.guard.status();}).then(function(verified){
+    if(!verified.applied||verified.resolver!==g.resolver)throw Error('Base DNS Guard verification failed after activation');
+    self.note='Local DNS filter verified over UDP and TCP';
+   });
+  }).catch(function(e){return self.run(stopScript(true)).then(function(){throw Error(e.message+'; DNS Guard fallback restored');},function(x){throw Error(e.message+'; automatic cleanup not confirmed: '+x.message);});});
+ });
 };
-Lists.prototype.action=async function(p){
- if(!p||typeof p.action!=='string')throw Error('Invalid list action');
- if(p.action==='download')return this.download(p.id);
- if(p.action==='match'){
-  var compiled=compile(config(p.config)),observed=rules(p.domains);
-  return {matches:observed.map(function(name){var blocked=compiled.block.filter(function(b){return suffix(name,b);});var exception=compiled.allow.find(function(a){return suffix(name,a);});return {name:name,blocked:blocked.length>0&&!exception,rule:blocked.sort(function(a,b){return b.length-a.length;})[0]||null,exception:exception||null};})};
- }
-
- if(this.busy)throw Error('DNS list change already in progress');this.busy=true;
- try{
-  if(p.action==='disable'&&p.confirmed===true){
-    var current;try{current=this.read()||empty();}catch(e){await this.run(stopScript(true));this.note='Native filter stopped; saved settings unreadable';return {stopped:true,note:this.note};}
-    if(current.enabled)atomic.write(fs,this.file+'.previous',JSON.stringify(current),{mode:384});
-    try{await this.run(stopScript());}catch(e){await this.run(stopScript(true));}
-    if(current.enabled)atomic.write(fs,this.file,JSON.stringify(Object.assign({},current,{enabled:false})),{mode:384});
-    this.note='Native DNS filter stopped; DNS Guard unchanged';return this.status();
+Lists.prototype.action=function(p){
+ var self=this;return Promise.resolve().then(function(){
+  if(!p||typeof p.action!=='string')throw Error('Invalid list action');
+  if(p.action==='download')return self.download(p.id);
+  if(p.action==='match'){
+   var compiled=compile(config(p.config)),observed=rules(p.domains);
+   return {matches:observed.map(function(name){var blocked=compiled.block.filter(function(b){return suffix(name,b);});var exception=compiled.allow.find(function(a){return suffix(name,a);});return {name:name,blocked:blocked.length>0&&!exception,rule:blocked.sort(function(a,b){return b.length-a.length;})[0]||null,exception:exception||null};})};
   }
-  var prior=this.read()||empty();if(p.revision!==hash(JSON.stringify(prior)))throw Error('DNS list configuration changed; reload');
-  if(p.confirmed!==true)throw Error('Explicit confirmation required');
-  var next=p.action==='undo'?this.read(this.file+'.previous'):config(p.config);
-  if(!next||['undo','save','test'].indexOf(p.action)<0)throw Error('Unknown list action or no backup');
-  if(p.action==='test'){var state=await this.state(prior);if(state.runtime.hook||state.runtime.chain)throw Error('Disable native filter before isolated test');if(!compile(next).block.length)throw Error('Select at least one rule for testing');await this.apply(next,'test');return this.status();}
-  // Back up before touching the live configuration. Only commit the new preference after verified application.
-  var changed=hash(JSON.stringify(next))!==hash(JSON.stringify(prior));
-  if(!changed){var existing=await this.state(prior);if(next.enabled?existing.runtime.active:!existing.runtime.hook&&!existing.runtime.chain&&!existing.runtime.prepared)return existing;}
-  if(changed)atomic.write(fs,this.file+'.previous',JSON.stringify(prior),{mode:384});
-  if(next.enabled)await this.apply(next,'enable');else await this.run(stopScript());
-  try{atomic.write(fs,this.file,JSON.stringify(next),{mode:384});}catch(e){if(next.enabled)await this.run(stopScript());throw e;}return this.status();
- }finally{this.busy=false;}
+  if(self.busy)throw Error('DNS list change already in progress');self.busy=true;
+  return Promise.resolve().then(function(){
+   if(p.action==='disable'&&p.confirmed===true){
+    var current;try{current=self.read()||empty();}catch(e){return self.run(stopScript(true)).then(function(){self.note='Native filter stopped; saved settings unreadable';return {stopped:true,note:self.note};});}
+    if(current.enabled)atomic.write(fs,self.file+'.previous',JSON.stringify(current),{mode:384});
+    return self.run(stopScript()).catch(function(){return self.run(stopScript(true));}).then(function(){
+     if(current.enabled)atomic.write(fs,self.file,JSON.stringify(Object.assign({},current,{enabled:false})),{mode:384});
+     self.note='Native DNS filter stopped; DNS Guard unchanged';return self.status();
+    });
+   }
+   var prior=self.read()||empty();if(p.revision!==hash(JSON.stringify(prior)))throw Error('DNS list configuration changed; reload');
+   if(p.confirmed!==true)throw Error('Explicit confirmation required');
+   var next=p.action==='undo'?self.read(self.file+'.previous'):config(p.config);
+   if(!next||['undo','save','test'].indexOf(p.action)<0)throw Error('Unknown list action or no backup');
+   if(p.action==='test')return self.state(prior).then(function(state){if(state.runtime.hook||state.runtime.chain)throw Error('Disable native filter before isolated test');if(!compile(next).block.length)throw Error('Select at least one rule for testing');return self.apply(next,'test');}).then(function(){return self.status();});
+   var changed=hash(JSON.stringify(next))!==hash(JSON.stringify(prior));
+   function commit(){
+    if(changed)atomic.write(fs,self.file+'.previous',JSON.stringify(prior),{mode:384});
+    return (next.enabled?self.apply(next,'enable'):self.run(stopScript())).then(function(){
+     try{atomic.write(fs,self.file,JSON.stringify(next),{mode:384});}catch(e){if(next.enabled)return self.run(stopScript()).then(function(){throw e;});throw e;}return self.status();
+    });
+   }
+   if(!changed)return self.state(prior).then(function(existing){if(next.enabled?existing.runtime.active:!existing.runtime.hook&&!existing.runtime.chain&&!existing.runtime.prepared)return existing;return commit();});
+   return commit();
+  }).finally(function(){self.busy=false;});
+ });
 };
-Lists.prototype.restore=async function(){
- if(this.busy)return;var c=this.read();if(!c||!c.enabled||!c.autoRestore)return;
- this.busy=true;try{var s=await this.state(c);if(!s.runtime.active){if(!s.runtime.guard)throw Error('DNS Guard not ready');await this.apply(c,'enable');}}finally{this.busy=false;}
+Lists.prototype.restore=function(){
+ var self=this;return Promise.resolve().then(function(){
+  if(self.busy)return;var c=self.read();if(!c||!c.enabled||!c.autoRestore)return;
+  self.busy=true;return self.state(c).then(function(s){if(!s.runtime.active){if(!s.runtime.guard)throw Error('DNS Guard not ready');return self.apply(c,'enable');}}).finally(function(){self.busy=false;});
+ });
 };
 return {Lists:Lists,config:config,compile:compile,rule:rule,textRules:textRules,runtime:runtime,prepared:prepared,startDaemon:startDaemon,activation:activation,stopScript:stopScript,statusScript:statusScript,rootRules:rootRules,packet:packet,answer:answer,empty:empty,hash:hash,SOURCES:SOURCES};
 }());
