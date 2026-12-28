@@ -53,12 +53,13 @@ const f=new dns.Filter(async(cmd)=>{
  console.log('DNS profiles: explicit opt-in, legacy migration and compatibility, overlap, protected domains, stale state, backup before mutation, undo, no-op and boot restore passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
-// Browser-side opt-in and draft separation: no mutation merely by checking a box.
+// The manual dashboard reads the complete effective list from older configurations.
 const vm=require('vm'),html=require('../service/dashboard.js')();
+assert.doesNotMatch(html,/id="dnsProfiles"|data-dns-profile|App filter profiles/);
 const js=html.slice(html.indexOf('<script>')+8,html.lastIndexOf('</script>'));
 new Function(js);
 const els={},requests=[],get=id=>els[id]||(els[id]={value:'',checked:false,disabled:false,innerHTML:'',textContent:''});
-let allow=false,uiState={...initial,revision:dns.revision(initial),backupAvailable:false,applied:true,resolvers:[]};
+let allow=false,uiState={...active,revision:dns.revision(active),backupAvailable:false,applied:true,resolvers:[]};
 const ctx={$:get,SPACES_RE:/\s+/,esc:String,quickData:{},quickReadAt:{},renderQuick(){},uiOperationBusy:{},confirm:()=>allow,api:async(path,p)=>{
  assert.equal(path,'/dns');requests.push(p);
  if(p&&p.action==='profiles'){const c=dns.config(p.enabled,p.customDomains,p.profiles);uiState={...c,revision:dns.revision(c),backupAvailable:true,applied:c.enabled,resolvers:[]};}
@@ -69,12 +70,13 @@ vm.runInContext(js.slice(js.indexOf('var dnsDirty=false,'),js.indexOf('function 
 vm.runInContext(js.slice(js.indexOf("['dnsCandidates','dnsObserved'].forEach"),js.indexOf("$('observeDns').onclick")),ctx);
 (async()=>{
  ctx.dnsState(uiState);
- assert.equal(get('dnsDomains').value,legacy.domains.join('\n'));
- assert.match(get('dnsProfiles').innerHTML,/Netflix · telemetry/);assert(!get('dnsProfiles').innerHTML.includes('checked '));
- get('dnsProfiles').onchange({target:{dataset:{dnsProfile:netflix},checked:true}});
- assert.equal(requests.length,0);assert.match(get('dnsProfileSummary').textContent,/5 unique domains/);
+ assert.equal(get('dnsDomains').value,active.domains.join('\n'));
+ assert.equal(requests.length,0);
+ assert.match(get('dnsManualSummary').textContent,/5 unique domains/);
  await get('saveDns').onclick();assert.equal(requests.length,0);
- allow=true;await get('saveDns').onclick();assert.equal(requests.length,1);assert.equal(requests[0].action,'profiles');assert.equal(requests[0].confirmed,true);assert.equal(requests[0].customDomains.join(','),legacy.domains.join(','));assert.equal(requests[0].profiles.join(','),netflix);
- assert(!get('dnsUndo').disabled);assert.match(get('dnsProfiles').innerHTML,/data-dns-profile="netflix-telemetry" checked/);
- console.log('DNS profile dashboard: staged selection, confirmation and custom-list preservation passed');
+ allow=true;await get('saveDns').onclick();assert.equal(requests.length,1);assert.equal(requests[0].action,'profiles');assert.equal(requests[0].confirmed,true);assert.equal(requests[0].customDomains.join(','),active.domains.join(','));assert.equal(requests[0].profiles.length,0);
+ assert(!get('dnsUndo').disabled);
+ get('dnsEnabled').checked=false;get('dnsDomains').value='';get('dnsDomains').oninput();assert(!get('saveDns').disabled);
+ await get('saveDns').onclick();assert.equal(requests[1].customDomains.length,0);assert.equal(uiState.domains.length,0);
+ console.log('Legacy hosts dashboard: no profile controls, effective-domain preservation, explicit flattening and empty disabled save passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
