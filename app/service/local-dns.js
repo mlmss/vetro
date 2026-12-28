@@ -446,19 +446,37 @@ function startDaemon(tag,digest){
  'classified || { echo "dnsmasq PID, UID or net_cls membership verification failed" >&2; tail -c 1000 "$B/daemon.log" >&2; clean; exit 1; }\n'+
  'printf "%s\\n" "$p" > "$B/pid"\n';
 }
+function watchWorker(tag){
+ if(!/^[a-f0-9]{32}$/.test(tag))throw Error('Invalid generation');
+ return PRE+'set -e\nclassified && guard && [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ] || exit 1\nprintf "%s\\n" "$$" > "$B/watch.pid"\nprintf "%s\\n" '+tag+' > "$B/watch.ready"\nwhile [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ]; do\n sleep 5\n [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ] || exit 0\n if ! classified || ! guard; then unhook; exit 0; fi\ndone';
+}
+function watchPrepare(tag){
+ var worker=watchWorker(tag);
+ return PRE+'set -e\nowned && classified && guard && [ "$(cat "$B/generation")" = '+tag+' ] || exit 1\n'+
+ 'if chain || hook; then echo "Unexpected existing list rules" >&2; exit 1; fi\n'+
+ 'rm -f "$B/watch.ready" "$B/watch.pid"\n'+
+ 'echo '+Buffer.from(worker).toString('base64')+' | base64 -d > "$B/watch.in"\n'+
+ '[ "$(sha256sum < "$B/watch.in" | awk \'{print $1}\')" = '+hash(worker)+' ] || exit 1\n';
+}
+function watchStart(tag){
+ var worker=watchWorker(tag);
+ return PRE+'set -e\nowned && classified && guard && [ "$(cat "$B/generation")" = '+tag+' ] || exit 1\n'+
+ '[ "$(sha256sum < "$B/watch.in" | awk \'{print $1}\')" = '+hash(worker)+' ] || { echo "DNS watchdog script changed" >&2; exit 1; }\n'+
+ 'command -v systemd-run >/dev/null || { echo "systemd-run unavailable" >&2; exit 1; }\n'+
+ 'systemd-run --unit=vetro-dns-watch-'+tag+' /bin/sh -c \'exec /bin/sh < "$1" > "$2" 2>&1\' vetro-dns-list-watch "$B/watch.in" "$B/watch.log"\n'+
+ 'i=0; while ! watchok && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\nwatchok && classified && guard || { echo "DNS watchdog did not become ready" >&2; tail -c 1000 "$B/watch.log" >&2; exit 1; }\n';
+}
 function activation(resolver,tag){
  if(!/^[a-f0-9]{32}$/.test(tag))throw Error('Invalid generation');
  resolver=module.exports.dnsGuard.validate(resolver);
  var rs=rootRules(resolver);
  // Install all rules before attaching the jump. On any failure detach first.
- var worker=PRE+'set -e\nclassified && guard || exit 1\nprintf "%s\\n" "$$" > "$B/watch.pid"\nprintf "%s\\n" '+tag+' > "$B/watch.ready"\nwhile [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ]; do\n sleep 5\n [ "$(cat "$B/generation" 2>/dev/null)" = '+tag+' ] || exit 0\n if ! classified || ! guard; then unhook; exit 0; fi\ndone';
- return PRE+'set -e\nowned && classified && guard && [ "$(cat "$B/generation")" = '+tag+' ] || exit 1\n'+
+
+ return PRE+'set -e\nowned && watchok && classified && guard && [ "$(cat "$B/generation")" = '+tag+' ] || exit 1\n'+
  'if chain || hook; then echo "Unexpected existing list rules" >&2; exit 1; fi\n'+
  'rollback(){ rc=$?; trap - EXIT; if [ "$rc" -ne 0 ]; then unhook; if chain; then fw -F "$N"; fw -X "$N"; fi; fi; exit "$rc"; }\ntrap rollback EXIT\n'+
  'fw -N "$N"\n'+rs.map(function(r){return 'fw -A "$N" '+r;}).join('\n')+'\n'+
- 'rm -f "$B/watch.ready" "$B/watch.pid"\n'+
- 'echo '+Buffer.from(worker).toString('base64')+' | base64 -d > "$B/watch.in"\n'+
- 'setsid /bin/sh < "$B/watch.in" > "$B/watch.log" 2>&1 &\ni=0; while ! watchok && [ "$i" -lt 3 ]; do sleep 1; i=$((i+1)); done\nwatchok && classified && guard || { echo "DNS watchdog did not become ready" >&2; tail -c 1000 "$B/watch.log" >&2; exit 1; }\n'+
+ 'watchok && classified && guard || { echo "DNS watchdog unavailable before redirect" >&2; exit 1; }\n'+
  'fw -I "$G" 1 -j "$N"\n'+rs.map(function(r){return 'fw -C "$N" '+r;}).join('\n')+'\nhook\ntrap - EXIT\n';
 }
 function stopScript(emergency){return PRE+'set -e\nif [ -d "$B" ]; then secure || exit 1; '+(emergency?'':'backup || exit 1; ')+'fi\nclean\nif hook || chain; then exit 1; fi\n';}
@@ -508,7 +526,7 @@ Lists.prototype.apply=function(c,mode){
    if(mode==='test')return self.run(stopScript()).then(function(){self.note='Isolated UDP/TCP block and forwarding tests passed; no DNS redirect installed';});
    return self.guard.status().then(function(now){
     if(!now.applied||now.resolver!==g.resolver)throw Error('DNS Guard changed');
-    return self.run(activation(g.resolver,tag)).catch(function(e){throw Error('Firewall activation: '+e.message);});
+    return self.run(watchPrepare(tag)).catch(function(e){throw Error('Watchdog preparation: '+e.message);}).then(function(){return self.run(watchStart(tag)).catch(function(e){throw Error('Watchdog start: '+e.message);});}).then(function(){return self.run(activation(g.resolver,tag)).catch(function(e){throw Error('Firewall activation: '+e.message);});});
    }).then(function(){return self.probe(g.resolver,53,true);}).then(function(){return self.guard.status();}).then(function(verified){
     if(!verified.applied||verified.resolver!==g.resolver)throw Error('Base DNS Guard verification failed after activation');
     self.note='Local DNS filter verified over UDP and TCP';
@@ -557,5 +575,5 @@ Lists.prototype.restore=function(){
   self.busy=true;return self.state(c).then(function(s){if(!s.runtime.active){if(!s.runtime.guard)throw Error('DNS Guard not ready');return self.apply(c,'enable');}}).finally(function(){self.busy=false;});
  });
 };
-return {Lists:Lists,config:config,compile:compile,rule:rule,textRules:textRules,runtime:runtime,prepared:prepared,startDaemon:startDaemon,activation:activation,stopScript:stopScript,statusScript:statusScript,rootRules:rootRules,packet:packet,answer:answer,empty:empty,hash:hash,SOURCES:SOURCES};
+return {Lists:Lists,config:config,compile:compile,rule:rule,textRules:textRules,runtime:runtime,prepared:prepared,startDaemon:startDaemon,watchPrepare:watchPrepare,watchStart:watchStart,activation:activation,stopScript:stopScript,statusScript:statusScript,rootRules:rootRules,packet:packet,answer:answer,empty:empty,hash:hash,SOURCES:SOURCES};
 }());

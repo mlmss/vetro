@@ -18,7 +18,7 @@ assert(conf.includes('server=/safe.sonar.example.com/'+lan));
 assert(!conf.includes('local=/samsungcloudsolution.com/'));
 assert(conf.includes('no-hosts\n')&&conf.includes('no-resolv\n')&&conf.includes('user=nobody\n'));
 assert.throws(()=>m.runtime(c,resolver),/private/);
-let scripts=[m.prepared(conf,tag),m.activation(lan,tag),m.stopScript(),m.stopScript(true),m.statusScript(lan),m.statusScript(''),m.startDaemon(tag,m.hash(conf))];
+let scripts=[m.prepared(conf,tag),m.activation(lan,tag),m.stopScript(),m.stopScript(true),m.statusScript(lan),m.statusScript(''),m.startDaemon(tag,m.hash(conf)),m.watchPrepare(tag),m.watchStart(tag)];
 for(const s of scripts){let r=cp.spawnSync('sh',['-n'],{input:s});assert.equal(r.status,0,r.stderr.toString());}
 const prepare=scripts[0], activate=scripts[1], start=scripts[6];
 assert(prepare.indexOf('backup || exit 1')<prepare.indexOf('clean || exit 1'));
@@ -38,8 +38,11 @@ assert(start.indexOf('echo $$ > "$CG/cgroup.procs"')<start.indexOf('/usr/bin/dns
 assert(start.indexOf('/usr/bin/dnsmasq -C')<start.lastIndexOf('echo $$ > "$oldcg/cgroup.procs"'));
 assert(start.includes('DNS class ID already in use')&&start.includes('DNS process group collision'));
 assert(activate.indexOf('watchok && classified && guard')<activate.indexOf('fw -I "$G"'));
-assert(activate.includes('setsid /bin/sh < "$B/watch.in"')&&!activate.includes('nohup /bin/sh -c'));
-const worker=Buffer.from(activate.match(/echo ([A-Za-z0-9+/=]+) \| base64 -d > "\$B\/watch.in"/)[1],'base64').toString();
+assert(scripts[8].includes('systemd-run --unit=vetro-dns-watch-'+tag)&&scripts[8].includes('watchok && classified && guard'));
+assert(!activate.includes('systemd-run')&&!activate.includes('setsid /bin/sh')&&!activate.includes('nohup /bin/sh -c'));
+assert(!scripts[7].includes('fw -I "$G"')&&!scripts[8].includes('fw -I "$G"'));
+assert(!m.stopScript(true).includes('systemctl stop'));
+const worker=Buffer.from(scripts[7].match(/echo ([A-Za-z0-9+/=]+) \| base64 -d > "\$B\/watch.in"/)[1],'base64').toString();
 assert.equal(cp.spawnSync('sh',['-n'],{input:worker}).status,0);
 assert(worker.includes('if ! classified || ! guard; then unhook'));
 assert(m.stopScript(true).includes('cgclean || return 1')); 
@@ -50,15 +53,17 @@ const p=m.packet('vetro-list-health.invalid',1234);
 assert.equal(p.readUInt16BE(0),1234);assert(!m.answer(p,1234,'health'));
 const answer=Buffer.alloc(16);answer.writeUInt16BE(1234);answer[2]=0x81;answer.writeUInt16BE(1,6);Buffer.from([127,0,0,42]).copy(answer,12);assert(m.answer(answer,1234,'health'));assert(!m.answer(answer,1235,'health'));
 answer[3]=3;answer.writeUInt16BE(0,6);assert(m.answer(answer,1234,'block'));
-let active=false,running=false,digest='',guard=true,commands=[],probes=[],badProbe=false,badStart=false;
+let active=false,running=false,digest='',guard=true,commands=[],probes=[],badProbe=false,badStart=false,watchReady=false,badWatch=false;
 const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})},probe:async(host,port,upstream)=>{probes.push({host,port,upstream});if(badProbe===true||badProbe==='post'&&port===53)throw Error('probe failed');},execute:async(w)=>{
  assert(Buffer.byteLength(w)<64000);let s=Buffer.from(w.split(' ')[1],'base64').toString();commands.push(s);
  assert.equal(cp.spawnSync('sh',['-n'],{input:s}).status,0);
  if(s.includes('echo running='))return {exit_code:0,stdout:'running='+(running?1:0)+'\nhook='+(active?1:0)+'\nchain='+(active?1:0)+'\nowned='+(running?1:0)+'\ndigest='+digest+'\nverified='+(active?1:0)+'\n'};
- if(s.includes('dnsmasq --test')){assert(!s.includes('nohup /bin/sh -c'));running=false;active=false;digest=m.hash(conf);return {exit_code:0,stdout:''};}
+ if(s.includes('dnsmasq --test')){assert(!s.includes('nohup /bin/sh -c'));running=false;active=false;watchReady=false;digest=m.hash(conf);return {exit_code:0,stdout:''};}
  if(s.includes('/usr/bin/dnsmasq -C "$B/runtime.conf" -8 "$B/daemon.log"')){assert(!running&&!active&&digest===m.hash(conf));assert(!s.includes('dnsmasq --test'));if(badStart)return {exit_code:1,stdout:'startup step',stderr:'startup failed'};running=true;return {exit_code:0,stdout:''};}
- if(s.includes('fw -I "$G" 1')){assert(running);assert(probes.some(x=>x.port===15353));active=true;return {exit_code:0,stdout:''};}
- if(s.includes('if hook || chain; then exit 1')){running=false;active=false;return {exit_code:0,stdout:''};}
+ if(s.includes('base64 -d > "$B/watch.in"')){assert(running&&!active);watchReady=false;return {exit_code:0,stdout:''};}
+ if(s.includes('systemd-run --unit=vetro-dns-watch-')){assert(running&&!active);if(badWatch)return {exit_code:124,timed_out:true,stdout:''};watchReady=true;return {exit_code:0,stdout:''};}
+ if(s.includes('fw -I "$G" 1')){assert(running&&watchReady);assert(probes.some(x=>x.port===15353));active=true;return {exit_code:0,stdout:''};}
+ if(s.includes('if hook || chain; then exit 1')){running=false;active=false;watchReady=false;return {exit_code:0,stdout:''};}
  throw Error('unexpected script');
 }});
 (async()=>{
@@ -75,6 +80,7 @@ const l=new m.Lists({file,guard:{status:async()=>({applied:guard,resolver:lan})}
  s=await l.action({action:'undo',revision:s.revision,confirmed:true});assert(s.runtime.active);
  s=await l.action({action:'disable',confirmed:true});
  badStart=true;await assert.rejects(l.action({action:'test',revision:s.revision,confirmed:true,config:c}),/Daemon startup: exit 1: startup step \| startup failed; DNS Guard fallback restored/);assert(!running&&!active);badStart=false;
+ badWatch=true;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/Watchdog start: Root command timed out; exit 124:.*DNS Guard fallback restored/);assert(!running&&!active);badWatch=false;
  badProbe=true;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
  badProbe='post';await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/fallback restored/);assert(!active&&!running);assert(!(await l.status()).config.enabled);
  badProbe=false;guard=false;await assert.rejects(l.action({action:'save',revision:s.revision,confirmed:true,config:c}),/Guard/);assert(!running&&!active);
