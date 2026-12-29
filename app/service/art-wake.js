@@ -230,7 +230,7 @@ Recovery.prototype.power=function(event){
  this.gate.power(this.now());this.powerSerial++;
  if(this.continuous){
   // Never send keys after manual power until a new confirmed awake phase.
-  this.physicalPause=true;this.physicalAway=this.gate.state==='other'||this.gate.state==='asleep'||this.gate.state==='standby';this.night.clearDwell();this.awaitingWake=null;
+  this.physicalPause=true;this.physicalAway=this.gate.state==='other'||this.gate.state==='asleep'||this.gate.state==='standby'||this.gate.state==='deep'||this.gate.state==='deep-transition';this.night.clearDwell();this.awaitingWake=null;
   this.note='Physical power key: paused until a new native Art awake phase';return;
  }
  if(this.daily){this.stop('Physical power key: day trial stopped; start again while awake');return;}
@@ -280,7 +280,7 @@ Recovery.prototype.remoteTick=function(){
  return self.execute(READ,12000,current).then(function(r){
   if(!current())return;
   var state=decode(r);self.recordState(r,state);
-  if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'))self.physicalAway=true;
+  if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'||state==='deep'||state==='deep-transition'))self.physicalAway=true;
   if(self.rootGap!==null){self.rootGap=null;self.reconnects++;}
   // Expiry removes the pending acknowledgment without authorizing any key.
   if(self.awaitingWake!==null&&self.now()>self.awaitingWake){self.awaitingWake=null;self.returnPlan=null;}
@@ -489,7 +489,7 @@ Recovery.prototype.tick=function(){
  }).then(function(){if(!live())throw Error('Monitoring unavailable');return self.execute(READ,12000,live);}).then(function(r){
   if(!live())throw Error('Monitoring unavailable');
   var state=decode(r);self.recordState(r,state);
-  if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'))self.physicalAway=true;
+  if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'||state==='deep'||state==='deep-transition'))self.physicalAway=true;
   if(self.rootGap!==null){self.history.event('Root transport restored');self.rootGap=null;self.reconnects++;self.gate.waitSince=null;}
   if(self.sensorGap!==null&&verify&&self.sensorEpoch===epoch&&self.sensorHealthy()&&!self.sensorConnecting){self.sensorGap=null;self.sensorRetries=0;self.gate.waitSince=null;}
   if(self.awaitingWake!==null&&self.returnPlan&&!self.returnPlan.sent){
@@ -524,7 +524,7 @@ Recovery.prototype.tick=function(){
     else self.history.event('Night sleep confirmed; restart recovery disabled');
    }
    function nightReady(){return !self.physicalPause&&self.daily&&!self.dry&&self.permitted()&&self.now()<self.until&&live()&&self.healthy()&&self.gate.armed&&self.rootGap===null&&self.sensorGap===null&&self.awaitingWake===null;}
-   if(n.observe(state,self.now(),light,nightReady())){
+   if(n.observe(state==='deep'?'asleep':state,self.now(),light,nightReady())){
     self.history.event('Darkness delay complete; native night sleep requested');
     var power=self.gate.lastPower,lightEpoch=n.lightEpoch;
     function sleepGuard(){return self.night===n&&n.config.enabled&&nightReady()&&self.gate.state==='awake'&&self.gate.lastPower===power&&n.lightEpoch===lightEpoch&&self.sample.light<=n.config.threshold;}
