@@ -97,10 +97,11 @@ function decode(r){
  if(complete(r)&&t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "lowpower"|i 0|i 0|s "suspend"')return 'deep';
  if(complete(r)&&t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "off"|i 0|i 0|s "standby"')return 'deep-transition';
  if(t[1]==='[memory] '+P+' = Int32: 1'&&t.slice(2).join('|')==='s "fullpower"|i 4|i 1|s "lcdon"')return 'awake';
- // On-device trace: native Art sleep passes through this exact, successful
- // standby snapshot for ~17 s. It is not a wakeable state.
- if(t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "fullpower"|i 4|i 0|s "standby"'&&
-    String(r.stderr||'').trim()==='VETRO_READ foreground exit=0\nVETRO_READ pm exit=0\nVETRO_READ ambient-mode exit=0\nVETRO_READ ambient-type exit=0\nVETRO_READ screen-state exit=0\nVETRO_READ display-state exit=0')return 'standby';
+ // Confirmed native Art sleep transition: the display may report standby
+ // before PM changes 1 -> 4 (observed 2026-12-29); both are non-wakeable.
+ // Gate retains its existing 30 s absolute transition budget and power veto.
+ if((t[1]==='[memory] '+P+' = Int32: 1'||t[1]==='[memory] '+P+' = Int32: 4')&&
+    t.slice(2).join('|')==='s "fullpower"|i 4|i 0|s "standby"'&&complete(r))return 'standby';
  // DeviceD and VCONF are separate reads; their values need not change atomically.
  // Only tolerate mixed known Art values, never incomplete reads or another app.
  if((t[1]==='[memory] '+P+' = Int32: 1'||t[1]==='[memory] '+P+' = Int32: 4')&&
