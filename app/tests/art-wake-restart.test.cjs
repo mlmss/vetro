@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('assert').strict, fs=require('fs'), os=require('os'), path=require('path');
-const {Recovery,READ,GUARD}=require('../service/art-wake.js');
+const {Recovery,READ,GUARD,DEEP_GUARD,RETURN_GUARD,decode}=require('../service/art-wake.js');
 const {SLEEP}=require('../service/art-night.js');
 const {History}=require('../service/art-wake.js');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-restart-'));
@@ -43,6 +43,38 @@ async function nightSleep(file,opt=true,confirm=true){
  await nightSleep('stale');now+=25*3600000;native=asleep;s=setup('stale','boot-B');await s.resumeSaved();assert(!s.enabled);
  await nightSleep('corrupt');fs.writeFileSync(path.join(dir,'corrupt.history.json'),'{');native=asleep;s=setup('corrupt','boot-B');await s.resumeSaved();assert(!s.enabled);
  await nightSleep('race');native=asleep;s=setup('race','boot-B',true);await s.resumeSaved();assert(!s.enabled);assert(!s.status().nightCheckpoint);
+ // Replay observed same-boot deep transition (partial root read, then off/0,
+ // then lowpower/0) with remote loss, new passive observers and fresh motion.
+ const ok='VETRO_READ foreground exit=0\nVETRO_READ pm exit=0\nVETRO_READ ambient-mode exit=0\nVETRO_READ ambient-type exit=0\nVETRO_READ screen-state exit=0\nVETRO_READ display-state exit=0';
+ const deep={...asleep,stderr:ok,stdout:asleep.stdout.replace('i 4','i 0')};
+ const transition={...deep,stdout:deep.stdout.replace('lowpower','off').replace('suspend','standby')};
+ const partial={exit_code:143,stdout:asleep.stdout.split('\n').slice(0,2).join('\n'),stderr:ok.split('\n').slice(0,2).join('\n')};
+ const kodi={...awake,stderr:ok,stdout:awake.stdout.replace('org.tizen.art-app','org.tizen.tv-viewer').replace('i 4','i 0')};
+ assert.equal(decode(deep),'deep');assert.equal(decode(transition),'deep-transition');
+ assert.equal(decode({...deep,stderr:''}),'unknown');
+ assert.match(DEEP_GUARD,/GetAmbientType.*i 0/);assert.match(RETURN_GUARD,/SOURCE_TYPE_HDMI1/);
+ async function enterDeep(file){
+  let a=await nightSleep(file);await tick(a,460000,asleep,0,0);
+  await tick(a,461000,partial,0,0);assert(a.status().nightCheckpoint);
+  a.remoteLost();assert(a.status().waitingForRemote);await tick(a,465000,transition,0,0);
+  await tick(a,485000,deep,0,0);assert(!a.status().waitingForRemote);assert(a.gate.armed);assert.equal(a.gate.state,'deep');
+  await tick(a,486000,deep,0,0);await tick(a,487000,deep,0,0);return a;
+ }
+ r=await enterDeep('deep');await tick(r,488000,deep,5,1);await tick(r,493000,deep,5,1);
+ assert.equal(commands.filter(x=>x===DEEP_GUARD).length,1);assert(!r.status().nightCheckpoint);
+ // wake can drop observers again, but only the acknowledged deep attempt may
+ // reconnect during confirmed HDMI viewer. No second key on unknown state.
+ r.remoteLost();await tick(r,497000,kodi,5,1);assert(!r.status().waitingForRemote);
+ await tick(r,498000,kodi,5,1);await tick(r,503000,kodi,5,1);assert.equal(commands.filter(x=>x===RETURN_GUARD).length,1);
+ await tick(r,504000,kodi,5,1);assert.equal(commands.filter(x=>x===RETURN_GUARD).length,1);
+ await tick(r,505000,awake,5,1);assert.equal(r.wakeConfirmations,1);
+ // Physical key before waking clears provenance; unknown or expired remote
+ // gaps must not re-arm; deep state alone never authorizes a wake.
+ r=await enterDeep('deep-manual');r.power({code:116,action:'down'});await tick(r,490000,deep,5,1);await tick(r,500000,deep,5,1);assert.equal(commands.filter(x=>x===DEEP_GUARD).length,0);
+ r=await nightSleep('deep-expired');await tick(r,460000,asleep);r.remoteLost();await tick(r,530000,deep,5,1);assert(r.status().waitingForRemote);assert(!r.status().nightCheckpoint);assert.equal(commands.filter(x=>x===DEEP_GUARD).length,0);
+ r=await nightSleep('deep-other');await tick(r,460000,asleep);r.remoteLost();await tick(r,465000,other,5,1);await tick(r,470000,deep,5,1);assert(r.status().waitingForRemote);assert(!r.status().nightCheckpoint);
+ r=await enterDeep('deep-direct');await tick(r,488000,deep,5,1);await tick(r,493000,deep,5,1);await tick(r,495000,awake,5,1);assert.equal(commands.filter(x=>x===RETURN_GUARD).length,0);
+ r=await enterDeep('deep-input');await tick(r,488000,deep,5,1);await tick(r,493000,deep,5,1);r.power({code:116,action:'down'});await tick(r,500000,kodi,5,1);await tick(r,506000,kodi,5,1);assert.equal(commands.filter(x=>x===RETURN_GUARD).length,0);
  // Bounded local log, no fabricated sensor/history events.
  const h=new History(path.join(dir,'history'),'b',()=>wall);for(let i=0;i<100;i++)h.event('event '+i);assert.equal(h.data.events.length,80);
  console.log('Night restart recovery: opt-in, confirmed sleep, single checkpoint, fresh observers, physical power, no same-boot/unknown/stale/corrupt recovery and bounded local log passed');
