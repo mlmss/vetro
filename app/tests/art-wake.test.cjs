@@ -14,7 +14,11 @@ assert.equal(decode({...standby,stderr:allReadOk.replace('screen-state exit=0','
 assert.equal(decode({...standby,stderr:''}),'unknown');
 assert.equal(decode({...standby,stdout:standby.stdout.replace('i 0','i 1')}),'unknown');
 assert.equal(decode({...standby,stdout:standby.stdout.replace('fullpower','lowpower')}),'unknown');
-assert.equal(decode({...standby,stdout:standby.stdout.replace('Int32: 4','Int32: 1')}),'unknown');
+const standbyEarly={...standby,stdout:standby.stdout.replace('Int32: 4','Int32: 1')};
+assert.equal(decode(standbyEarly),'standby');
+assert.equal(decode({...standbyEarly,stderr:''}),'unknown');
+assert.equal(decode({...standbyEarly,stderr:allReadOk.replace('pm exit=0','pm exit=1')}),'unknown');
+assert.equal(decode({...standbyEarly,stdout:standbyEarly.stdout.replace('Int32: 1','Int32: 0')}),'unknown');
 function arm(){const g=new Gate();g.sample('awake',0,false);g.sample('awake',5000,false);assert(g.armed);return g;}
 let g=new Gate();assert.equal(g.sample('asleep',0,true),false);assert.equal(g.sample('asleep',30000,true),false);
 g=arm();assert.equal(g.sample('asleep',6000,true),false);assert.equal(g.sample('asleep',10999,true),false);assert.equal(g.sample('asleep',11000,true),true);assert.equal(g.sample('asleep',20000,true),false);
@@ -29,7 +33,18 @@ g=arm();g.sample('transition',6000,true);g.sample('other',7000,true);g.sample('a
 g=arm();g.sample('transition',6000,true);g.sample('unknown',7000,true);g.sample('asleep',8000,true);assert.equal(g.sample('asleep',15000,true),false);
 g=arm();g.sample('unknown',6000,true);assert.equal(g.sample('asleep',12000,true),false);
 g=arm();g.sample('asleep',6000,true);assert.equal(g.sample('awake',11000,true),false);
-// Replay the measured ~17-second standby interval. No wake before complete sleep + 5 s.
+// Exact December 29 native motion timer trace: PM1 standby for 1 s,
+ // PM4 standby for 16 s, then ordinary Art sleep. No power during either
+ // standby; existing arm and motion dwell survive the known transition.
+ g=arm();assert(!g.sample(decode(standbyEarly),6000,true));assert(g.armed);
+ assert(!g.sample(decode(standby),7000,true));assert(g.armed);
+ assert(!g.sample(decode(asleep),23000,true));assert(g.armed);
+ assert(!g.sample(decode(asleep),27999,true));assert(g.sample(decode(asleep),28000,true));
+ g=arm();g.sample(decode(standbyEarly),6000,true);g.power(6500);
+ g.sample(decode(standby),7000,true);assert(!g.sample(decode(asleep),23000,true));assert(!g.sample(decode(asleep),29000,true));
+ g=arm();g.sample(decode(standbyEarly),6000,true);g.sample(decode(standby),35000,true);
+ assert(!g.sample(decode(asleep),36001,true));assert(!g.sample(decode(asleep),42000,true));
+ // Replay the measured ~17-second standby interval. No wake before complete sleep + 5 s.
 g=arm();for(let n=6000;n<=22000;n+=1000){assert.equal(g.sample('standby',n,true),false);assert(g.armed);}
 assert.equal(g.sample('asleep',23133,true),false);assert.equal(g.sample('asleep',28132,true),false);assert.equal(g.sample('asleep',28133,true),true);
 g=arm();g.sample('standby',6000,true);g.power(10000);g.sample('standby',22000,true);g.sample('asleep',23133,true);assert.equal(g.sample('asleep',30000,true),false);
