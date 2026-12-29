@@ -35,6 +35,7 @@ History.prototype.eligible=function(){
  var c=this.data.checkpoint,age=c?this.clock()-c.at:-1;
  return !!(c&&this.boot&&typeof c.boot==='string'&&c.boot!==this.boot&&Number.isFinite(age)&&age>=0&&age<=24*3600000&&!this.error);
 };
+History.prototype.current=function(){var c=this.data.checkpoint,age=c?this.clock()-c.at:-1;return !!(c&&this.boot&&c.boot===this.boot&&Number.isFinite(age)&&age>=0&&age<=24*3600000&&!this.error);};
 History.prototype.consume=function(){
  if(!this.eligible())return false;
  this.data.checkpoint=null;return this.event('Night sleep checkpoint consumed; one recovery after TV reboot');
@@ -69,12 +70,32 @@ var GUARD=SHELL+'\n'+[
  '[ "$(get '+F+')" = "[memory] '+F+' = String: org.tizen.art-app" ] || exit 3',
  '/usr/bin/input_keyevent XF86PowerOff'
 ].join('\n');
+var DEEP_GUARD=GUARD.replace('= "i 4"','= "i 0"');
+var RETURN_GUARD=SHELL+'\n'+[
+ '[ "$(get '+F+')" = "[memory] '+F+' = String: org.tizen.tv-viewer" ] || exit 3',
+ '[ "$(get '+P+')" = "[memory] '+P+' = Int32: 1" ] || exit 3',
+ '[ "$(get memory/system/source_type)" = "[memory] memory/system/source_type = Int32: 13" ] || exit 3',
+ '[ "$(get memory/tvs/sourcetype)" = "[memory] memory/tvs/sourcetype = String: SOURCE_TYPE_HDMI1" ] || exit 3',
+ '[ "$(display GetScreenState)" = "i 1" ] || exit 3',
+ '[ "$(display GetState)" = \'s "lcdon"\' ] || exit 3',
+ '[ "$(get '+P+')" = "[memory] '+P+' = Int32: 1" ] || exit 3',
+ '[ "$(get '+F+')" = "[memory] '+F+' = String: org.tizen.tv-viewer" ] || exit 3',
+ '[ "$(get memory/system/source_type)" = "[memory] memory/system/source_type = Int32: 13" ] || exit 3',
+ '[ "$(get memory/tvs/sourcetype)" = "[memory] memory/tvs/sourcetype = String: SOURCE_TYPE_HDMI1" ] || exit 3',
+ '/usr/bin/input_keyevent XF86PowerOff'
+].join('\n');
+var READ_OK='VETRO_READ foreground exit=0\nVETRO_READ pm exit=0\nVETRO_READ ambient-mode exit=0\nVETRO_READ ambient-type exit=0\nVETRO_READ screen-state exit=0\nVETRO_READ display-state exit=0';
+function complete(r){return r&&r.exit_code===0&&!r.timed_out&&String(r.stderr||'').trim()===READ_OK;}
+function interruptedArt(r){return r&&r.exit_code===143&&!r.timed_out&&String(r.stdout||'').trim()==='[memory] '+F+' = String: org.tizen.art-app\n[memory] '+P+' = Int32: 4'&&String(r.stderr||'').trim()==='VETRO_READ foreground exit=0\nVETRO_READ pm exit=0';}
+function kodi(r){var t=String(r&&r.stdout||'').trim().split(/\r?\n/);return complete(r)&&t.length===6&&t[0]==='[memory] '+F+' = String: org.tizen.tv-viewer'&&t[1]==='[memory] '+P+' = Int32: 1'&&t[4]==='i 1'&&t[5]==='s "lcdon"';}
 function decode(r){
  if(!r||r.exit_code!==0||r.timed_out)return 'unknown';
  var t=String(r.stdout||'').trim().split(/\r?\n/);
  if(t.length!==6)return 'unknown';
  if(t[0]!=='[memory] '+F+' = String: org.tizen.art-app')return 'other';
  if(t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "lowpower"|i 4|i 0|s "suspend"')return 'asleep';
+ if(complete(r)&&t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "lowpower"|i 0|i 0|s "suspend"')return 'deep';
+ if(complete(r)&&t[1]==='[memory] '+P+' = Int32: 4'&&t.slice(2).join('|')==='s "off"|i 0|i 0|s "standby"')return 'deep-transition';
  if(t[1]==='[memory] '+P+' = Int32: 1'&&t.slice(2).join('|')==='s "fullpower"|i 4|i 1|s "lcdon"')return 'awake';
  // On-device trace: native Art sleep passes through this exact, successful
  // standby snapshot for ~17 s. It is not a wakeable state.
@@ -91,7 +112,7 @@ function decode(r){
 function photoState(r){
  var state=decode(r);
  if(state==='awake')return 'art-awake';
- if(state==='asleep'||state==='standby')return 'art-asleep';
+ if(state==='asleep'||state==='standby'||state==='deep'||state==='deep-transition')return 'art-asleep';
  if(state==='other'&&String(r.stdout||'').trim().split(/\r?\n/)[1]==='[memory] '+P+' = Int32: 1')return 'other';
  return 'unknown';
 }
@@ -103,10 +124,10 @@ Gate.prototype.sample=function(state,now,eligible){
  if(state!=='awake')this.awakeSince=null;
  // An exact standby reading extends the existing transition budget only
  // before its original deadline. Never reset the clock between mixed states.
- if(state==='transition'||state==='standby'){
+ if(state==='transition'||state==='standby'||state==='deep-transition'){
   if(this.transitionSince===null){this.transitionSince=now;this.transitionLimit=15000;}
   if(now-this.transitionSince>this.transitionLimit){this.armed=false;this.needAway=true;this.blockReason='Art transition exceeded '+(this.transitionLimit/1000)+' s';}
-  else if(state==='standby')this.transitionLimit=30000;
+  else if(state==='standby'||state==='deep-transition')this.transitionLimit=30000;
   this.waitSince=null;
   return false;
  }
@@ -116,7 +137,7 @@ Gate.prototype.sample=function(state,now,eligible){
  if(state==='unknown'){this.armed=false;this.waitSince=null;this.needAway=true;this.blockReason='Unrecognized native state';return false;}
  if(state==='other'){this.armed=false;this.waitSince=null;this.needAway=false;this.blockReason='Left Art Mode';return false;}
  if(state==='awake'){
-  if(old==='asleep'){this.needAway=false;this.attempted=false;}
+  if(old==='asleep'||old==='deep'){this.needAway=false;this.attempted=false;}
   if(this.awakeSince===null)this.awakeSince=now;
   if(!this.needAway&&now-this.awakeSince>=5000&&(this.lastPower===null||now-this.lastPower>=5000)){this.armed=true;this.blockReason='';}
   this.waitSince=null;return false;
@@ -133,15 +154,22 @@ function monotonic(){var t=process.hrtime();return t[0]*1000+t[1]/1e6;}
 function Recovery(opts){
  this.file=opts.file||null;this.history=new History(this.file?this.file+'.history.json':null,opts.bootId===undefined?bootId():opts.bootId,opts.wallClock);this.saved=null;this.continuous=false;this.bootReading=false;this.physicalPause=false;this.physicalAway=false;this.powerSerial=0;this.storeError=null;
  if(this.file){try{var p=JSON.parse(fs.readFileSync(this.file,'utf8'));if(p&&p.enabled===true&&Number.isInteger(p.threshold)&&p.threshold>=0&&p.threshold<=100)this.saved={enabled:true,threshold:p.threshold,night:nightModule.validate(p.night),resumeNight:p.resumeNight===true};}catch(e){if(e.code!=='ENOENT')this.storeError='Saved recovery settings unreadable';}}
- this.night=new nightModule.Night();this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.rootConnected=opts.rootConnected||opts.available;this.permitted=opts.permitted||function(){return true;};this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note=this.saved?'Waiting for native awake Art to resume continuous recovery':'Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorEpoch=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteEpoch=0;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;
+ this.night=new nightModule.Night();this.execute=opts.execute;this.inventory=opts.inventory;this.available=opts.available;this.ready=opts.ready;this.rootConnected=opts.rootConnected||opts.available;this.permitted=opts.permitted||function(){return true;};this.now=opts.now||monotonic;this.makeBridge=opts.makeBridge||function(cb,hooks){return new Bridge(opts.execute,cb,hooks);};this.enabled=false;this.threshold=3;this.dry=true;this.daily=false;this.awaitingWake=null;this.latestNative=null;this.note=this.saved?'Waiting for native awake Art to resume continuous recovery':'Disabled';this.gen=0;this.gate=new Gate();this.reading=false;this.remotes=[];this.last=null;this.sample=null;this.sent=0;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorEpoch=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteEpoch=0;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;this.deepGapUntil=null;this.deepTransitionAt=null;this.returnPlan=null;this.returnKeys=0;
 }
-Recovery.prototype.status=function(){return {continuous:this.continuous,saved:this.saved?{threshold:this.saved.threshold,night:Object.assign({},this.saved.night),resumeNight:this.saved.resumeNight===true}:null,wakeHistory:this.history.data.events.slice(),historyError:this.history.error,nightCheckpoint:!!this.history.data.checkpoint,physicalPause:this.physicalPause,storeError:this.storeError,night:this.night.status(this.now()),enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null,sensorReconnects:this.sensorReconnects,waitingForSensor:this.sensorGap!==null,sensorRetries:this.sensorRetries,sensorReason:this.sensorReason,awaitingWake:this.awaitingWake!==null,wakeRootExtended:this.wakeRootExtended,wakeConfirmations:this.wakeConfirmations,waitingForRemote:this.remoteGap!==null,remoteReconnects:this.remoteReconnects,remoteRetries:this.remoteRetries};};
+Recovery.prototype.status=function(){return {continuous:this.continuous,saved:this.saved?{threshold:this.saved.threshold,night:Object.assign({},this.saved.night),resumeNight:this.saved.resumeNight===true}:null,wakeHistory:this.history.data.events.slice(),historyError:this.history.error,nightCheckpoint:!!this.history.data.checkpoint,physicalPause:this.physicalPause,storeError:this.storeError,night:this.night.status(this.now()),enabled:this.enabled,dry:this.dry,daily:this.daily,threshold:this.threshold,state:this.gate.state,armed:this.gate.armed,note:this.note,last:this.last,remoteCount:this.remotes.length,sensor:this.sample?{motion:this.sample.motion,light:this.sample.light,ageMs:Math.round(this.now()-this.sample.at)}:null,sent:this.sent,nativeTrace:this.trace.slice(),lastUnknown:this.lastUnknown,reconnects:this.reconnects,waitingForRoot:this.rootGap!==null,sensorReconnects:this.sensorReconnects,waitingForSensor:this.sensorGap!==null,sensorRetries:this.sensorRetries,sensorReason:this.sensorReason,awaitingWake:this.awaitingWake!==null,wakeRootExtended:this.wakeRootExtended,wakeConfirmations:this.wakeConfirmations,waitingForRemote:this.remoteGap!==null,remoteReconnects:this.remoteReconnects,remoteRetries:this.remoteRetries,returnKeys:this.returnKeys,deepRecoveryPending:this.deepGapUntil!==null,returnPending:!!this.returnPlan};};
 // Local, bounded, in-memory trace. Deduplicate steady states; keep the most
 // recent unrecognized snapshot independently even if the remaining ring fills.
 function boundedOutput(v){var q=String(v||'').trim();return q.length>2048?q.slice(0,2048)+' [truncated]':q;}
+Recovery.prototype.deepAllowed=function(){return this.continuous&&this.saved&&this.saved.resumeNight&&this.saved.night.enabled&&!this.physicalPause&&this.history.current();};
 Recovery.prototype.recordState=function(r,state){
  this.latestNative={state:photoState(r),at:this.now()};
- if(state==='awake'||state==='other'||state==='unknown')this.history.clear('Sleep checkpoint invalidated: '+state);
+ var prior=this.trace.length?this.trace[this.trace.length-1].state:null;
+ if(this.deepAllowed()&&(state==='deep-transition'||(state==='unknown'&&interruptedArt(r)))&&(prior==='asleep'||prior==='deep'||prior==='deep-transition'||this.deepTransitionAt!==null)){
+  if(this.deepTransitionAt===null)this.deepTransitionAt=this.now();
+  if(this.now()-this.deepTransitionAt>45000)this.history.clear('Deep transition expired');
+ }else if(state==='awake'||state==='other'||state==='unknown'||state==='deep-transition'){
+  this.history.clear('Sleep checkpoint invalidated: '+state);this.deepTransitionAt=null;
+ }else if(state==='deep'||state==='asleep')this.deepTransitionAt=null;
  if(!this.trace.length||this.trace[this.trace.length-1].state!==state)this.history.event('Native state: '+state);
  var sample={state:state,exit:r&&typeof r.exit_code==='number'?r.exit_code:null,timedOut:!!(r&&r.timed_out),stdout:boundedOutput(r&&r.stdout),stderr:boundedOutput(r&&r.stderr)};
  var previous=this.trace[this.trace.length-1],now=new Date().toISOString();
@@ -164,13 +192,13 @@ Recovery.prototype.clearSaved=function(){
  try{this.save(null);}catch(e){this.saved=null;this.storeError='Could not clear saved recovery; check storage before restarting Vetro';}
 };
 Recovery.prototype.stop=function(note,preserve){
- this.night.stop();this.gen++;this.enabled=false;clearTimeout(this.timer);this.timer=null;this.closeSensor();this.sensorGap=null;this.closeRemotes();this.remoteGap=null;this.started=false;this.latestNative=null;this.awaitingWake=null;this.rootGap=null;this.gate=new Gate();this.continuous=false;this.physicalPause=false;
+ this.night.stop();this.deepGapUntil=null;this.deepTransitionAt=null;this.returnPlan=null;this.gen++;this.enabled=false;clearTimeout(this.timer);this.timer=null;this.closeSensor();this.sensorGap=null;this.closeRemotes();this.remoteGap=null;this.started=false;this.latestNative=null;this.awaitingWake=null;this.rootGap=null;this.gate=new Gate();this.continuous=false;this.physicalPause=false;
  if(!preserve){this.history.clear('Recovery disabled or stopped');this.clearSaved();}
  this.history.event('Recovery stopped: '+(note||'Disabled'));
  this.note=note||'Disabled';
 };
 Recovery.prototype.disableNight=function(){
- this.night.stop('Night mode disabled');this.history.clear('Night mode disabled');
+ this.night.stop('Night mode disabled');this.deepGapUntil=null;this.history.clear('Night mode disabled');
  if(this.saved)this.save({enabled:true,threshold:this.saved.threshold,night:Object.assign({},this.saved.night,{enabled:false}),resumeNight:this.saved.resumeNight===true});return this.status();
 };
 // On service restart no observer history can be trusted. Poll read-only until
@@ -194,7 +222,10 @@ Recovery.prototype.resumeSaved=function(){
  }).catch(function(e){if(current())self.note='Waiting for native awake Art: '+e.message;}).finally(function(){self.bootReading=false;});
 };
 Recovery.prototype.power=function(event){
- if(!this.enabled||event.code!==116||(event.action!=='down'&&event.action!=='repeat'))return;
+ if(!this.enabled||(event.action!=='down'&&event.action!=='repeat'))return;
+ if(this.returnPlan&&event.code!==116){this.returnPlan=null;this.awaitingWake=null;this.history.event('Physical input cancelled Art return');}
+ if(event.code!==116)return;
+ this.deepGapUntil=null;this.returnPlan=null;
  this.history.clear('Physical power key invalidated sleep checkpoint');if(event.action==='down')this.history.event('Physical power key observed');
  this.gate.power(this.now());this.powerSerial++;
  if(this.continuous){
@@ -228,7 +259,10 @@ Recovery.prototype.connectRemotes=function(gen,list){
 Recovery.prototype.remoteLost=function(){
  if(!this.enabled)return;
  if(!this.daily||!this.started||!this.permitted())return this.stop('Physical remote observer lost; recovery stopped');
- if(this.remoteGap===null){this.history.event('Physical remote observation lost');this.remoteGap=this.now();this.remoteRetries=0;}
+ if(this.remoteGap===null){
+  this.history.event('Physical remote observation lost');this.remoteGap=this.now();this.remoteRetries=0;
+  if(this.deepAllowed()&&(this.gate.state==='asleep'||this.gate.state==='deep'||this.deepTransitionAt!==null))this.deepGapUntil=this.now()+60000;
+ }
  this.closeRemotes();this.closeSensor();this.sensorGap=this.now();this.sensorRetries=0;this.sensorRetryAt=this.now()+3000;
  this.gate=new Gate();this.latestNative=null;this.nextInventory=0;this.remoteRetryAt=this.now()+3000;
  this.note='Physical remote observer lost; blocked until native Art awake';
@@ -249,9 +283,13 @@ Recovery.prototype.remoteTick=function(){
   if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'))self.physicalAway=true;
   if(self.rootGap!==null){self.rootGap=null;self.reconnects++;}
   // Expiry removes the pending acknowledgment without authorizing any key.
-  if(self.awaitingWake!==null&&self.now()>self.awaitingWake)self.awaitingWake=null;
+  if(self.awaitingWake!==null&&self.now()>self.awaitingWake){self.awaitingWake=null;self.returnPlan=null;}
   self.note='Remote monitoring paused; waiting for native Art awake';
-  if(state!=='awake')return;
+  var deep=state==='deep'&&self.deepAllowed()&&self.deepGapUntil!==null&&self.now()<=self.deepGapUntil;
+  var returning=!!(self.returnPlan&&self.awaitingWake!==null&&kodi(r));
+  if(!deep&&self.deepGapUntil!==null&&(!self.deepAllowed()||self.now()>self.deepGapUntil)){self.deepGapUntil=null;self.history.clear('Deep remote reconnect window expired');}
+  if(state!=='awake'&&!deep&&!returning)return;
+  var serial=self.powerSerial;
   if(self.remoteRetries>=6)return self.stop('Remote recovery retry limit reached');
   self.remoteRetries++;
   return self.inventory().then(function(list){
@@ -264,7 +302,15 @@ Recovery.prototype.remoteTick=function(){
    return self.execute(READ,12000,observed).then(function(fresh){
     if(!observed())throw Error('Remote observation interrupted');
     var next=decode(fresh);self.recordState(fresh,next);
+    if(deep&&next==='deep'&&self.deepAllowed()&&self.powerSerial===serial&&self.now()<=self.deepGapUntil){
+     self.remoteGap=null;self.remoteRetries=0;self.remoteReconnects++;self.deepGapUntil=null;
+     self.gate=new Gate();self.gate.state='deep';self.gate.armed=true;self.gate.history=['deep'];self.nextInventory=0;self.sensorRetryAt=self.now();self.history.event('Confirmed deep night sleep; passive observers restored');return;
+    }
+    if(returning&&self.returnPlan&&self.powerSerial===serial&&kodi(fresh)){
+     self.remoteGap=null;self.remoteRetries=0;self.remoteReconnects++;self.nextInventory=0;self.sensorRetryAt=self.now();self.returnPlan.since=null;return;
+    }
     if(next!=='awake'){self.remoteLost();return;}
+    self.deepGapUntil=null;self.returnPlan=null;
     if(self.awaitingWake!==null){if(self.now()<=self.awaitingWake)self.wakeConfirmations++;self.awaitingWake=null;}
     self.remoteGap=null;self.remoteRetries=0;self.remoteReconnects++;
     self.gate=new Gate();self.gate.sample('awake',self.now(),false);
@@ -329,7 +375,7 @@ Recovery.prototype.pauseRoot=function(){
   this.history.event('Root transport disconnected');this.rootGap=this.now();
   // Only previously confirmed, armed sleep can survive the transport gap.
   // A missed sleep entry or unrecognized state must be re-armed while awake.
-  if(!pending&&(this.gate.state!=='asleep'||!this.gate.armed))this.gate=new Gate();
+  if(!pending&&((this.gate.state!=='asleep'&&!(this.gate.state==='deep'&&this.deepAllowed()))||!this.gate.armed))this.gate=new Gate();
  }
  this.latestNative=null;this.gate.waitSince=null;this.gate.awakeSince=null;this.nextInventory=0;
  this.note=pending?'Root disconnected after acknowledged wake; waiting for confirmation; no repeat key':'Root disconnected; passive monitoring continues; wake paused';
@@ -346,7 +392,7 @@ Recovery.prototype.start=function(threshold,dry,daily,night,continuous,restoring
  var config;try{config=nightModule.validate(night);}catch(e){return Promise.reject(e);}
  if(config.enabled&&(daily!==true||dry))return Promise.reject(Error('Night mode requires a confirmed day trial'));
  if(!this.available())return Promise.reject(Error('Root or passive remote monitoring unavailable; stop the Remapper listener/interception first'));
- this.night=new nightModule.Night(config);this.enabled=true;this.threshold=threshold;this.dry=dry;this.daily=daily===true;this.continuous=continuous===true;this.physicalPause=false;this.physicalAway=false;this.awaitingWake=null;this.latestNative=null;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;this.note='Starting passive listeners';this.until=this.continuous?Infinity:this.now()+(this.daily?12:2)*60*60*1000;var gen=++this.gen;
+ this.night=new nightModule.Night(config);this.deepGapUntil=null;this.deepTransitionAt=null;this.returnPlan=null;this.returnKeys=0;this.enabled=true;this.threshold=threshold;this.dry=dry;this.daily=daily===true;this.continuous=continuous===true;this.physicalPause=false;this.physicalAway=false;this.awaitingWake=null;this.latestNative=null;this.gate=new Gate();this.sent=0;this.last=null;this.trace=[];this.lastUnknown=null;this.rootGap=null;this.reconnects=0;this.sensorGap=null;this.sensorRetries=0;this.sensorReconnects=0;this.sensorConnecting=false;this.sensorRetryAt=0;this.sensorReason=null;this.wakeRootExtended=false;this.wakeConfirmations=0;this.started=false;this.remoteGap=null;this.remoteReconnects=0;this.remoteRetries=0;this.remoteRetryAt=0;this.note='Starting passive listeners';this.until=this.continuous?Infinity:this.now()+(this.daily?12:2)*60*60*1000;var gen=++this.gen;
  function current(){return self.enabled&&self.gen===gen;}
  return this.execute(READ,12000,current).then(function(r){
   if(!current())throw Error('Wake trial stopped');
@@ -419,7 +465,7 @@ Recovery.prototype.finishWakeAttempt=function(x){
 Recovery.prototype.checkAwaiting=function(state){
  if(this.awaitingWake===null)return false;
  if(this.now()>this.awaitingWake){this.stop('Art wake not confirmed before deadline; day trial stopped');return true;}
- if(state==='awake'){this.awaitingWake=null;this.wakeConfirmations++;this.gate=new Gate();this.gate.sample('awake',this.now(),false);this.note='Art wake confirmed; waiting to re-arm';return true;}
+ if(state==='awake'){this.returnPlan=null;this.awaitingWake=null;this.wakeConfirmations++;this.gate=new Gate();this.gate.sample('awake',this.now(),false);this.note='Art wake confirmed; waiting to re-arm';return true;}
  this.note='Waiting for confirmed Art wake; no repeat key';return true;
 };
 Recovery.prototype.tick=function(){
@@ -446,11 +492,27 @@ Recovery.prototype.tick=function(){
   if(self.physicalPause&&(state==='other'||state==='asleep'||state==='standby'))self.physicalAway=true;
   if(self.rootGap!==null){self.history.event('Root transport restored');self.rootGap=null;self.reconnects++;self.gate.waitSince=null;}
   if(self.sensorGap!==null&&verify&&self.sensorEpoch===epoch&&self.sensorHealthy()&&!self.sensorConnecting){self.sensorGap=null;self.sensorRetries=0;self.gate.waitSince=null;}
+  if(self.awaitingWake!==null&&self.returnPlan&&!self.returnPlan.sent){
+   var plan=self.returnPlan;
+   if(kodi(r)&&self.now()<=self.awaitingWake&&!self.physicalPause&&self.powerSerial===plan.serial){
+    if(plan.since===null)plan.since=self.now();
+    if(self.now()-plan.since>=5000&&self.remoteHealthy()){
+     plan.sent=true;self.history.event('Confirmed HDMI1 return attempt after deep wake');
+     return self.execute(RETURN_GUARD,12000,function(){return live()&&self.returnPlan===plan&&self.powerSerial===plan.serial&&!self.physicalPause&&self.now()<=self.awaitingWake;}).then(function(x){
+      if(!self.enabled||self.gen!==gen||self.returnPlan!==plan)return;
+      if(!x||x.exit_code!==0||x.timed_out)return self.stop('Art return refused or uncertain; no retry');
+      self.returnKeys++;self.awaitingWake=self.now()+30000;self.history.event('Art return acknowledged');
+     },function(){if(self.enabled&&self.gen===gen&&self.returnPlan===plan)self.stop('Art return uncertain; no retry');});
+    }
+   }else plan.since=null;
+  }
   if(self.checkAwaiting(state)){self.night.clearDwell();return;}
+  if((state==='deep'||state==='deep-transition')&&!self.deepAllowed()){self.gate=new Gate();self.note='Deep sleep without confirmed automatic night checkpoint; wake blocked';return;}
+  if(state==='unknown'&&self.deepAllowed()&&self.deepTransitionAt!==null&&interruptedArt(r)){self.gate.waitSince=null;self.note='Automatic night sleep transition; waiting for native state';return;}
   if(self.physicalPause&&self.physicalAway&&state==='awake'&&self.gate.needAway){self.gate=new Gate();}
   var eligible=self.eligible(),wake=self.gate.sample(state,self.now(),eligible);
   if(self.physicalPause&&state==='awake'&&self.gate.armed&&self.physicalAway)self.physicalPause=false;
-  self.note=state==='asleep'?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='standby'?'Native Art standby transition; waiting':(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode')));
+  self.note=(state==='asleep'||state==='deep')?(self.gate.armed?(eligible?'Waiting for native wake':'Sleeping; no eligible motion/light'):'Sleeping; wake blocked ('+self.gate.blockReason+')'):(state==='awake'?(self.gate.armed?'Armed; Art awake':'Waiting to arm'):(state==='standby'?'Native Art standby transition; waiting':(state==='transition'?'Native Art transition; waiting':'Not confirmed Art Mode')));
   if(self.physicalPause)self.note='Physical power key: paused until a new native Art awake phase';
   if(!self.gate.armed&&self.gate.history.length)self.note+=' · path: '+self.gate.history.join(' > ');
   if(!self.gate.armed&&self.lastUnknown)self.note+=' · Native diagnostic captured; read /art-wake';
@@ -472,12 +534,15 @@ Recovery.prototype.tick=function(){
    }
    return;
   }
-  self.history.clear('Wake attempt consumed sleep checkpoint');self.history.event('Guarded wake attempt');
+  var deepWake=state==='deep';
+  if(deepWake&&!self.deepAllowed()){self.gate=new Gate();return;}
+  var consumed=self.history.clear('Wake attempt consumed sleep checkpoint');if(deepWake&&!consumed)return self.stop('Deep wake checkpoint could not be consumed; no key');self.history.event(deepWake?'Guarded deep night wake attempt':'Guarded wake attempt');
   self.last=new Date().toISOString();
   if(self.dry){self.note='Dry run: would wake now';return self.stop('Dry run confirmed: would wake (no key sent)');}
   // One attempt per confirmed sleep cycle. No retry; day mode requires a confirmed awake interval.
   var lastPower=self.gate.lastPower,serial=self.powerSerial;dispatching=true;
-  return self.execute(GUARD,12000,function(){return live()&&self.healthy()&&self.eligible()&&self.gate.attempted&&self.gate.state==='asleep'&&self.gate.lastPower===lastPower;}).then(function(x){
+  if(deepWake)self.returnPlan={serial:serial,since:null,sent:false};
+  return self.execute(deepWake?DEEP_GUARD:GUARD,12000,function(){return live()&&self.healthy()&&self.eligible()&&self.gate.attempted&&self.gate.state===state&&self.gate.lastPower===lastPower;}).then(function(x){
    if(!self.enabled||self.gen!==gen)return;
    if(self.continuous&&self.powerSerial!==serial)return self.stop('Physical power during wake dispatch; no retry');
    self.finishWakeAttempt(x);
@@ -490,4 +555,4 @@ Recovery.prototype.tick=function(){
   }
  }).finally(function(){self.reading=false;if(self.enabled&&self.gen===gen)self.schedule();});
 };
-module.exports={History:History,Recovery:Recovery,Gate:Gate,decode:decode,photoState:photoState,READ:READ,GUARD:GUARD};
+module.exports={History:History,Recovery:Recovery,Gate:Gate,decode:decode,photoState:photoState,READ:READ,GUARD:GUARD,DEEP_GUARD:DEEP_GUARD,RETURN_GUARD:RETURN_GUARD};
