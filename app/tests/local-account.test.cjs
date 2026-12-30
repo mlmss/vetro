@@ -7,9 +7,10 @@ function result(values){return {exit_code:0,stdout:raw(values)};}
 function fixture(start){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vetro-account-'));
  const file=path.join(dir,'saved.json');
- let cur={...start},ready=true,mode='',commands=[];
+ let cur={...start},ready=true,mode='',commands=[],boot='00000000-0000-0000-0000-000000000001';
  const execute=async cmd=>{
   commands.push(cmd);
+  if(cmd==='/usr/bin/buxton2ctl get memory memory/pm/state')return {exit_code:0,stdout:'[memory] memory/pm/state = Int32: '+(mode==='sleep'?4:1)};
   if(!cmd.includes('set-bool')&&!cmd.includes('set-int32'))return mode==='invalid'?{exit_code:0,stdout:'unexpected'}:result(cur);
   assert(fs.existsSync(file),'backup before write');
   assert(cmd.includes('memory/pm/state'));
@@ -23,8 +24,8 @@ function fixture(start){
   if(b&&mode!=='mismatch')cur.enforceLogin=+b[1];
   return {exit_code:0};
  };
- const make=()=>new Controller({file,execute,available:()=>ready});
- return {file,commands,make,dispose:()=>(fs.existsSync(file)&&fs.unlinkSync(file),fs.rmdirSync(dir)),state:()=>cur,set:v=>{cur={...v};},mode:m=>{mode=m;},ready:v=>{ready=v;}};
+ const make=()=>new Controller({file,execute,available:()=>ready,bootId:()=>boot});
+ return {file,commands,make,dispose:()=>(fs.existsSync(file)&&fs.unlinkSync(file),fs.rmdirSync(dir)),state:()=>cur,set:v=>{cur={...v};},mode:m=>{mode=m;},ready:v=>{ready=v;},boot:v=>{boot=v;}};
 }
 function request(action,expected,extra){return {action,expected,confirmed:true,...extra};}
 (async()=>{
@@ -35,15 +36,30 @@ function request(action,expected,extra){return {action,expected,confirmed:true,.
  const f=fixture(original);
  try{
   let c=f.make();assert.equal(f.commands.length,0);
-  assert.deepEqual(await c.run({action:'inspect'}),{values:original,enabled:false,backup:null});
+  assert.deepEqual(await c.run({action:'inspect'}),{values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootNote:null});
   assert(!fs.existsSync(f.file));
   await assert.rejects(c.run({action:'enable',expected:original}),/confirm/);
   await assert.rejects(c.run(request('enable',target)),/changed/);
   let d=await c.run(request('enable',original));
-  assert.deepEqual(d,{values:target,enabled:true,backup:{original,source:'observed'}});
+  assert.deepEqual(d,{values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'observed'},bootNote:'Enabled for future boots'});
   assert.equal(fs.statSync(f.file).mode&0o777,0o600);
   c=f.make();assert.deepEqual((await c.run({action:'inspect'})).backup.original,original);
-  assert.deepEqual(await c.run(request('restore',target)),{values:original,enabled:false,backup:null});
+  assert.equal(c.pendingBoot(),false);let n=f.commands.length;
+  assert.equal(await c.bootRestore(),true);assert.equal(f.commands.length,n);
+  f.boot('00000000-0000-0000-0000-000000000002');f.set({disableEnforceLogin:true,enforceLogin:1});
+  assert(c.pendingBoot());f.mode('sleep');assert.equal(await c.bootRestore(),false);assert(c.pendingBoot());
+  assert.deepEqual(f.state(),{disableEnforceLogin:true,enforceLogin:1});
+  f.mode('');assert.equal(await c.bootRestore(),true);assert(!c.pendingBoot());
+  assert.deepEqual(f.state(),target);assert(!f.commands.filter(x=>x.includes('set-int32')).slice(-1)[0].includes('set-bool'));
+  c=f.make();assert(!c.pendingBoot());n=f.commands.length;assert.equal(await c.bootRestore(),true);assert.equal(f.commands.length,n);
+  f.boot('00000000-0000-0000-0000-000000000003');f.set({disableEnforceLogin:true,enforceLogin:1});
+  f.mode('partial');assert.equal(await c.bootRestore(),true);assert(!c.pendingBoot());
+  n=f.commands.length;assert.equal(await c.bootRestore(),true);assert.equal(f.commands.length,n);
+  // A later actual boot may try once again.
+  f.boot('00000000-0000-0000-0000-000000000004');f.mode('');assert.equal(await c.bootRestore(),true);
+  assert.deepEqual(f.state(),target);
+
+  assert.deepEqual(await c.run(request('restore',target)),{values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootNote:null});
   assert(!fs.existsSync(f.file));
   f.set(target);
   await assert.rejects(c.run(request('enable',target)),/outside Vetro/);
@@ -54,6 +70,17 @@ function request(action,expected,extra){return {action,expected,confirmed:true,.
   assert.equal(f.commands.length,before+1);
   assert.equal(d.backup.source,'adopted');assert.deepEqual(d.backup.original,original);
   await c.run(request('restore',target));
+  f.set({disableEnforceLogin:true,enforceLogin:1});
+  d=await c.run(request('adopt',f.state(),{knownPriorConfirmed:true}));
+  assert.equal(d.requested,false);assert.equal(d.backup.source,'adopted');assert.deepEqual(d.backup.original,original);
+  assert.equal(c.pendingBoot(),false);
+  d=await c.run(request('enable',f.state()));assert.equal(d.requested,true);
+  f.mode('sleep');await assert.rejects(c.run(request('restore',target)),/refused/);
+  f.boot('00000000-0000-0000-0000-000000000005');assert(!c.pendingBoot(),'disable persisted before failed restore');
+  f.mode('');await c.run(request('restore',target));
+  // v1 backup migration is never an implicit boot opt-in.
+  fs.writeFileSync(f.file,JSON.stringify({version:1,source:'observed',original}));
+  assert(!c.pendingBoot());await c.run(request('restore',original));
   f.mode('partial');await assert.rejects(c.run(request('enable',original)),/saved original retained/);
   assert.deepEqual(f.state(),{disableEnforceLogin:true,enforceLogin:1});
   assert.deepEqual(JSON.parse(fs.readFileSync(f.file)).original,original);
@@ -73,19 +100,19 @@ function request(action,expected,extra){return {action,expected,confirmed:true,.
  assert.match(html,/id="localAccountEnabled" type="checkbox" disabled/);
  assert(html.indexOf('id="localAccountHeading"')>html.indexOf('id="quickPanel-art"'));
  const els={};const $=id=>els[id]||(els[id]={disabled:false,hidden:false,checked:false,textContent:''});
- let calls=[],confirm=false,reply={values:target,enabled:true,backup:null},fail=false;
+ let calls=[],confirm=false,reply={values:target,enabled:true,requested:false,canAdopt:true,backup:null},fail=false;
  const ctx={$,window:{confirm:()=>confirm},api:async (url,body)=>{calls.push({url,body});assert.equal(url,'/local-account');if(fail)throw Error('Root unavailable');return reply;},Promise};
  vm.createContext(ctx);
  vm.runInContext(js.slice(js.indexOf('var localAccountData='),js.indexOf('var nativeArtBusy=')),ctx);
  assert.equal(calls.length,0);
- await $('localAccountRead').onclick();assert($('localAccountEnabled').disabled);assert(!$('localAccountAdopt').hidden);
+ await $('localAccountRead').onclick();assert($('localAccountEnabled').disabled);assert(!$('localAccountAdopt').hidden);assert.match($('localAccountValues').textContent,/disable_enforcelogin: True · enforcelogin: 0/);
  await $('localAccountAdopt').onclick();assert.equal(calls.length,1);
- confirm=true;reply={values:target,enabled:true,backup:{original,source:'adopted'}};
+ confirm=true;reply={values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'adopted'}};
  await $('localAccountAdopt').onclick();assert.equal(calls[calls.length-1].body.action,'adopt');assert.equal(calls[calls.length-1].body.knownPriorConfirmed,true);
  assert(!$('localAccountEnabled').disabled);
- $('localAccountEnabled').checked=false;reply={values:original,enabled:false,backup:null};
+ $('localAccountEnabled').checked=false;reply={values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootNote:null};
  await $('localAccountEnabled').onchange();assert.equal(calls[calls.length-1].body.action,'restore');
- $('localAccountEnabled').checked=true;reply={values:target,enabled:true,backup:{original,source:'observed'}};
+ $('localAccountEnabled').checked=true;reply={values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'observed'},bootNote:'Enabled for future boots'};
  await $('localAccountEnabled').onchange();assert.equal(calls[calls.length-1].body.action,'enable');
  fail=true;await $('localAccountRead').onclick();assert($('localAccountEnabled').disabled);assert.match($('localAccountStatus').textContent,/read settings again/);
  console.log('Local Art account settings: exact typed reads, confirmed actions, durable backup, adoption, partial failure, restore and dashboard passed');

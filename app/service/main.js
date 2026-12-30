@@ -2199,6 +2199,15 @@ var dnsListBootAttempts=0;var dnsListBootTimer=setInterval(function(){
 },15000);if(dnsListBootTimer.unref)dnsListBootTimer.unref();
 
 
+// Only an explicitly enabled login setting is restored, once per new boot while awake.
+var localAccountBootAttempts=0,localAccountBootTimer=setInterval(function(){
+    if(++localAccountBootAttempts>BOOT_RETRIES){clearInterval(localAccountBootTimer);return;}
+    try{if(!localAccount.pendingBoot()){clearInterval(localAccountBootTimer);return;}}
+    catch(e){clearInterval(localAccountBootTimer);return;}
+    if(!serviceOwner||!platform.status().agent.connected||!dock.bootSettled()||os.uptime()<60||queuedCommands!==0||localAccount.busy)return;
+    localAccount.bootRestore().then(function(done){if(done)clearInterval(localAccountBootTimer);}).catch(function(){});
+},5000);if(localAccountBootTimer.unref)localAccountBootTimer.unref();
+
 // The update lock does not wait for the launcher: the SWU timer and the background updater can start before it.
 var lockBootAttempts=0;var lockBootTimer=setInterval(function(){if(++lockBootAttempts>BOOT_RETRIES){clearInterval(lockBootTimer);return}if(platform.status().agent.connected){clearInterval(lockBootTimer);wins.bootLock().catch(function(){})}},5000);if(lockBootTimer.unref)lockBootTimer.unref();
 // Quick wins that need a task after every boot (HbbTV's flag lives in /tmp, AmbientApp is started by the firmware
