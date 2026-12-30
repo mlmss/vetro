@@ -498,6 +498,10 @@ ${tunerPage.css}</style></head><body>
 <div id="quickPanel-memory" class="stack" role="tabpanel" aria-labelledby="qtab-memory" hidden><section class="quick-group" aria-labelledby="quickMemoryTitle"><h2 class="section-title" id="quickMemoryTitle">${sectionIcon('disable')}Disable what you don’t use</h2><p class="section-note">Each switch stops something that starts by itself.</p><div id="quickMemory"><p class="section-note">Reading the TV…</p></div></section><section id="quickAppsGroup" class="quick-group" aria-labelledby="quickAppsTitle" hidden><h2 class="section-title" id="quickAppsTitle">${sectionIcon('disable')}Apps you don’t use</h2><p class="section-note">A disabled app cannot start, from its tile or its button on the remote.</p>${quickPair('memory')}<div id="quickApps"></div></section></div>
 <div id="quickPanel-uninstall" class="stack" role="tabpanel" aria-labelledby="qtab-uninstall" hidden><section class="quick-group" aria-labelledby="quickUninstallTitle"><h2 class="section-title" id="quickUninstallTitle">${sectionIcon('remove')}Uninstall apps that came with the TV</h2><p class="section-note">Deletes the app and frees its space. To get it back, install it again from Samsung’s Apps, where it is offered.</p>${quickPair('uninstall')}<div id="quickUninstall"><p class="section-note">Reading the TV…</p></div></section><section class="quick-group" aria-labelledby="quickKeepTitle"><h2 class="section-title" id="quickKeepTitle">${sectionIcon('disable')}Removed apps</h2><div id="quickKeep"><p class="section-note">Reading the TV…</p></div></section></div>
 <div id="quickPanel-experimental" class="stack" role="tabpanel" aria-labelledby="qtab-experimental" hidden><section class="quick-group" aria-labelledby="quickExperimentalTitle"><h2 class="section-title" id="quickExperimentalTitle">${sectionIcon('experimental')}Experimental</h2><p class="section-note">New settings, and settings that may not work on every TV. Each one turns off here.</p><div id="quickExperimental"><p class="section-note">Reading the TV…</p></div></section></div><div id="quickPanel-art" class="stack" role="tabpanel" aria-labelledby="qtab-art" hidden>
+<section class="quick-group" aria-labelledby="localAccountHeading"><h2 class="section-title" id="localAccountHeading">${sectionIcon('experimental')}Local Art Mode without Samsung account</h2><p class="section-note">Experimental: changes two native login settings for local Art Mode and installed Smart Hub apps. It does not sign in, unlock online services or guarantee app access. Keep the TV awake before changing settings.</p>
+<label class="switch"><input id="localAccountEnabled" type="checkbox" disabled><span>Disable local Samsung account requirement</span></label>
+<div class="row"><button id="localAccountRead" class="btn" type="button">Read current settings</button><button id="localAccountAdopt" class="btn" type="button" hidden disabled>Adopt previously verified original values</button><button id="localAccountRestore" class="btn" type="button" hidden disabled>Restore saved settings</button></div>
+<p id="localAccountStatus" class="notice" role="status" aria-live="polite">Read settings before changing anything.</p></section>
 <section class="quick-group" aria-labelledby="localArtHeading"><h2 class="section-title" id="localArtHeading">${sectionIcon('preview')}Personal photos</h2><p class="section-note">Display photos already stored on your TV. Turn on automatic restoration to show your selected photo after entering or waking in Art Mode.</p>
 <div class="field"><label for="localArtPhoto">Photo</label><div class="row"><select id="localArtPhoto" aria-label="Personal photo" disabled><option value="">Load your photos</option></select><button id="localArtReload" class="btn" type="button">Load photos</button><button id="localArtShow" class="btn" type="button" disabled>Show photo</button><button id="localArtDelete" class="btn" type="button" disabled>Delete photo</button></div></div>
 <details><summary>Upload photos</summary><p class="section-note">Choose .jpg or .jpeg images up to 10 MiB each. Keep Art Mode awake during import. Photos are sent only to this TV.</p><div class="row"><button id="localArtUploadMatteLoad" class="btn" type="button">Load upload matte options</button><span class="section-note">Optional; defaults to None.</span></div><div class="form-grid"><label class="field"><span>Upload matte style</span><select id="localArtUploadMatteStyle"><option value="none">None</option></select></label><label class="field"><span>Upload matte color</span><select id="localArtUploadMatteColor" disabled><option value="">Not applicable</option></select></label></div><input type="file" id="localArtFiles" accept="image/jpeg,.jpg,.jpeg" multiple aria-label="Choose photos"><div class="row"><img id="localArtPreview" alt="Selected photo preview" hidden style="max-width:180px;max-height:110px;object-fit:contain"><span id="localArtFileCount" class="section-note"></span></div><div class="row"><button type="button" class="btn" id="localArtUpload" disabled>Upload photos</button><progress id="localArtProgress" hidden max="100" value="0" aria-label="Photo upload progress"></progress></div><p id="localArtUploadStatus" class="notice" role="status" aria-live="polite"></p></details>
@@ -3182,6 +3186,35 @@ $('cecFast').onclick=function(){if(confirm('Fast mode assumes Kodi is permanentl
 $('cecDisable').onclick=function(){return cecRequest({enabled:false});};
 $('cecRefresh').onclick=loadCecRepair;
 
+var localAccountData=null,localAccountBusy=false;
+function localAccountRender(){
+ var d=localAccountData,managed=!!(d&&d.backup),external=!!(d&&d.enabled&&!managed);
+ $('localAccountRead').disabled=localAccountBusy;
+ $('localAccountEnabled').checked=!!(d&&d.enabled);
+ $('localAccountEnabled').disabled=localAccountBusy||!d||external;
+ $('localAccountAdopt').hidden=!external;$('localAccountAdopt').disabled=localAccountBusy||!external;
+ $('localAccountRestore').hidden=!managed;$('localAccountRestore').disabled=localAccountBusy||!managed;
+}
+function localAccountRequest(action){
+ if(localAccountBusy)return;
+ var body={action:action};
+ if(action!=='inspect'){
+  if(!localAccountData)return;
+  var msg=action==='adopt'?'Only adopt if you personally verified the original settings were False and 1 before manually changing them. Vetro did not observe those original values. Save them as the restore values?':action==='restore'?'Restore the saved native login settings? Samsung may ask you to sign in again.':'Save the current native login settings and disable the local account requirement? This may also change Smart Hub behavior. Online services may still require sign-in.';
+  if(!window.confirm(msg)){localAccountRender();return;}
+  body.confirmed=true;body.expected=localAccountData.values;
+  if(action==='adopt')body.knownPriorConfirmed=true;
+ }
+ localAccountBusy=true;localAccountRender();
+ return api('/local-account',body).then(function(d){
+  localAccountData=d;
+  $('localAccountStatus').textContent=(d.enabled?'Local requirement disabled.':'Local requirement not fully disabled.')+(d.backup?(d.backup.source==='adopted'?' Original values supplied by you; restore available.':' Original values saved; restore available.'):(d.enabled?' Already changed outside Vetro; no backup.':' No changes managed by Vetro.'));
+ },function(e){localAccountData=null;$('localAccountStatus').textContent=e.message+' — read settings again before changing anything.';}).finally(function(){localAccountBusy=false;localAccountRender();});
+}
+$('localAccountRead').onclick=function(){return localAccountRequest('inspect');};
+$('localAccountEnabled').onchange=function(){return localAccountRequest($('localAccountEnabled').checked?'enable':'restore');};
+$('localAccountAdopt').onclick=function(){return localAccountRequest('adopt');};
+$('localAccountRestore').onclick=function(){return localAccountRequest('restore');};
 var nativeArtBusy=false,nativeArtData=null;
 var nativeArtNames={brightness:'Brightness',color_temperature:'Color temperature',motion_sensitivity:'Motion sensitivity',motion_timer:'Sleep after no motion (minutes)',brightness_sensor_setting:'Automatic brightness',night_mode:'Samsung night mode'};
 function artChoice(v){return v==='on'?'On':v==='off'?'Off':String(v);}

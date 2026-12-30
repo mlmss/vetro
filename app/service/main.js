@@ -75,6 +75,10 @@ var artWake = new artWakeModule.Recovery({execute:agentExecute,file:'/opt/usr/ho
     available:function(){return serviceOwner&&inputLifecycleActive&&platform.status().agent.connected&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
     ready:function(){return queuedCommands===0;}});
 var liveSensorProbe=new (require('./live-sensors.js').Probe)({execute:agentExecute});
+var localAccount=new (require('./local-account.js').Controller)({
+    execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-local-account.json',
+    available:function(){return serviceOwner&&platform.status().agent.connected;}
+});
 var nativeArtModule=require('./native-art-settings.js');
 var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
     return agentExecute(nativeArtModule.NATIVE_READ,3000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return r.stdout;});
@@ -1841,6 +1845,9 @@ var server = http.createServer(function (req, res) {
                 if(p.action==='matte')return localArt.changeMatte(p.photo,p.matte);
                 throw Error('Invalid personal Art action');
             }).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        });
+        if (url === '/local-account') return readJsonBody(req,res,function(p){
+            localAccount.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/native-art-settings') return readJsonBody(req,res,function(p){
             if(localArt.busy)return serveJson(res,{error:'Personal Art operation in progress; wait before changing settings'},409);
