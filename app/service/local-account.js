@@ -41,9 +41,9 @@ function replaceBackup(file,b){
  finally{if(fd!==null){try{fs.closeSync(fd);}catch(e){}try{fs.unlinkSync(temp);}catch(e){}}}
 }
 function record(b,active,boot){return {version:2,source:b.source,original:b.original,active:active,boot:active?boot:null};}
-function status(s,b,note){
+function status(s,b,note,boot){
  return {values:s.values,enabled:same(s.values,TARGET),requested:!!(b&&b.version===2&&b.active),canAdopt:!b&&s.values.disableEnforceLogin,
-  backup:b?{original:b.original,source:b.source}:null,bootNote:note||null};
+  backup:b?{original:b.original,source:b.source}:null,bootPending:!!(b&&b.version===2&&b.active&&validBoot(boot)&&b.boot!==boot),bootNote:note||null};
 }
 function writeCommand(s,want){
  var commands=[
@@ -66,7 +66,7 @@ Controller.prototype.run=function(p){
   var b=readBackup(self.file);
   return Promise.resolve(self.execute(GET,5000)).then(function(r){
    var s=decode(r);
-   if(p.action==='inspect')return status(s,b,self.bootNote);
+   if(p.action==='inspect')return status(s,b,self.bootNote,self.bootId());
    if(!same(s.values,p.expected))throw Error('Login settings changed; read again before applying');
    if(p.action==='adopt'){
     if(b||!s.values.disableEnforceLogin||p.knownPriorConfirmed!==true)throw Error('Adoption requires already changed settings and explicitly verified original values');
@@ -74,7 +74,7 @@ Controller.prototype.run=function(p){
     if(adoptedActive&&!validBoot(adoptBoot))throw Error('TV boot identity unavailable; no changes made');
     b=record({source:'adopted',original:KNOWN_PRIOR},adoptedActive,adoptBoot);saveBackup(self.file,b);
     self.bootNote=adoptedActive?'Enabled for future boots':null;
-    return status(s,b,self.bootNote);
+    return status(s,b,self.bootNote,self.bootId());
    }
    var boot=p.action==='enable'?self.bootId():null;
    if(p.action==='enable'){
@@ -96,7 +96,7 @@ Controller.prototype.run=function(p){
     }else{
      b=record(b,true,boot);replaceBackup(self.file,b);self.bootNote='Enabled for future boots';
     }
-    return status(after,b,self.bootNote);
+    return status(after,b,self.bootNote,self.bootId());
    }
    if(same(s.values,want))return finish(s);
    if(!self.available())throw Error('Root unavailable; saved original retained');
@@ -111,7 +111,9 @@ Controller.prototype.run=function(p){
 // Existing v1 backups stay manual, and a Vetro restart in the same boot never reapplies settings.
 Controller.prototype.pendingBoot=function(){
  var b=readBackup(this.file),boot=this.bootId();
- return !!(b&&b.version===2&&b.active&&validBoot(boot)&&b.boot!==boot);
+ if(!b||b.version!==2||!b.active)return false;
+ if(!validBoot(boot))return null;
+ return b.boot!==boot;
 };
 Controller.prototype.bootRestore=function(){
  var self=this;

@@ -79,6 +79,7 @@ var localAccount=new (require('./local-account.js').Controller)({
     execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-local-account.json',
     available:function(){return serviceOwner&&platform.status().agent.connected;}
 });
+var localAccountBootTimer=null;
 var nativeArtModule=require('./native-art-settings.js');
 var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
     return agentExecute(nativeArtModule.NATIVE_READ,3000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return r.stdout;});
@@ -1966,6 +1967,7 @@ function becomeOwner() {
     updater.notePid(process.pid);
     startBridge();
     platform.start();
+    startLocalAccountBoot();
     plugins.start();
     cecRepair.start();
     localArt.setAddress(null,PORT);localArt.start();
@@ -2013,6 +2015,7 @@ if(typeof platform.onAgent==='function')platform.onAgent(function(up){
     bridgeWait={agentAt:Date.now(),bridgeMs:null};
     inputRetryReset();
     try{restoreInput();}catch(e){/* the 5 s round tries again */}
+    startLocalAccountBoot();
 });
 // platform.start() and plugins.start() run in becomeOwner(), once this copy owns the port.
 // The launcher is started again after a boot or a crash while its switch is on: that supervision is the launcher plugin's (plugin-launcher.js).
@@ -2199,14 +2202,28 @@ var dnsListBootAttempts=0;var dnsListBootTimer=setInterval(function(){
 },15000);if(dnsListBootTimer.unref)dnsListBootTimer.unref();
 
 
-// Only an explicitly enabled login setting is restored, once per new boot while awake.
-var localAccountBootAttempts=0,localAccountBootTimer=setInterval(function(){
-    if(++localAccountBootAttempts>BOOT_RETRIES){clearInterval(localAccountBootTimer);return;}
-    try{if(!localAccount.pendingBoot()){clearInterval(localAccountBootTimer);return;}}
-    catch(e){clearInterval(localAccountBootTimer);return;}
-    if(!serviceOwner||!platform.status().agent.connected||!dock.bootSettled()||os.uptime()<60||queuedCommands!==0||localAccount.busy)return;
-    localAccount.bootRestore().then(function(done){if(done)clearInterval(localAccountBootTimer);}).catch(function(){});
-},5000);if(localAccountBootTimer.unref)localAccountBootTimer.unref();
+// Root can connect after the early boot window, and the launcher/other queued
+// work may be busy indefinitely. Start from the owner/root lifecycle instead.
+function startLocalAccountBoot(){
+    if(!serviceOwner||localAccountBootTimer!==null)return;
+    var readyAt=null,tries=0;
+    function stop(){clearInterval(localAccountBootTimer);localAccountBootTimer=null;}
+    localAccountBootTimer=setInterval(function(){
+        if(++tries>90){if(localAccount.bootNote==='Waiting for the TV to be awake'||localAccount.bootNote==='Waiting for root connection'||localAccount.bootNote==='Waiting for startup to settle')localAccount.bootNote='Boot restore still pending; TV or root not ready';stop();return;}
+        if(!serviceOwner){stop();return;}
+        // Do not conclude that an unread mounted preference is absent before root is ready.
+        if(!platform.status().agent.connected){readyAt=null;localAccount.bootNote='Waiting for root connection';return;}
+        var pending;
+        try{pending=localAccount.pendingBoot();}catch(e){localAccount.bootNote='Login settings backup could not be read';stop();return;}
+        if(pending===null){localAccount.bootNote='Waiting for kernel boot identity';return;}
+        if(!pending){if(localAccount.bootNote==='Waiting for root connection'||localAccount.bootNote==='Waiting for kernel boot identity')localAccount.bootNote=null;stop();return;}
+        if(readyAt===null)readyAt=Date.now();
+        if(os.uptime()<60||Date.now()-readyAt<30000){localAccount.bootNote='Waiting for startup to settle';return;}
+        // agentExecute already serializes commands. PM1 is checked again inside the guarded native write.
+        if(localAccount.busy)return;
+        localAccount.bootRestore().then(function(done){if(done)stop();}).catch(function(){localAccount.bootNote='Boot restore still pending; native settings unreadable';});
+    },10000);if(localAccountBootTimer.unref)localAccountBootTimer.unref();
+}
 
 // The update lock does not wait for the launcher: the SWU timer and the background updater can start before it.
 var lockBootAttempts=0;var lockBootTimer=setInterval(function(){if(++lockBootAttempts>BOOT_RETRIES){clearInterval(lockBootTimer);return}if(platform.status().agent.connected){clearInterval(lockBootTimer);wins.bootLock().catch(function(){})}},5000);if(lockBootTimer.unref)lockBootTimer.unref();

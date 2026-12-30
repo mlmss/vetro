@@ -3209,7 +3209,7 @@ function localAccountRequest(action){
  localAccountBusy=true;localAccountRender();
  return api('/local-account',body).then(function(d){
   localAccountData=d;
-  $('localAccountStatus').textContent=(d.enabled?'Local requirement disabled.':'Local requirement not fully disabled.')+(d.requested?' Automatic boot restore on.':' Automatic boot restore off.')+(d.backup?' Original values saved.':d.canAdopt?' Changed outside Vetro; no backup.':' No changes managed by Vetro.')+(d.bootNote?' '+d.bootNote+'.':'');
+  $('localAccountStatus').textContent=(d.enabled?'Local requirement disabled.':'Local requirement not fully disabled.')+(d.requested?' Automatic boot restore on.':' Automatic boot restore off.')+(d.backup?' Saved original: '+(d.backup.original.disableEnforceLogin?'True':'False')+' / '+d.backup.original.enforceLogin+'.':d.canAdopt?' Changed outside Vetro; no backup.':' No changes managed by Vetro.')+(d.bootPending?' New boot restore pending.':'')+(d.bootNote?' '+d.bootNote+'.':'');
  },function(e){localAccountData=null;$('localAccountStatus').textContent=e.message+' — read settings again before changing anything.';}).finally(function(){localAccountBusy=false;localAccountRender();});
 }
 $('localAccountRead').onclick=function(){return localAccountRequest('inspect');};

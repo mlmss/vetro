@@ -36,12 +36,12 @@ function request(action,expected,extra){return {action,expected,confirmed:true,.
  const f=fixture(original);
  try{
   let c=f.make();assert.equal(f.commands.length,0);
-  assert.deepEqual(await c.run({action:'inspect'}),{values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootNote:null});
+  assert.deepEqual(await c.run({action:'inspect'}),{values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootPending:false,bootNote:null});
   assert(!fs.existsSync(f.file));
   await assert.rejects(c.run({action:'enable',expected:original}),/confirm/);
   await assert.rejects(c.run(request('enable',target)),/changed/);
   let d=await c.run(request('enable',original));
-  assert.deepEqual(d,{values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'observed'},bootNote:'Enabled for future boots'});
+  assert.deepEqual(d,{values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'observed'},bootPending:false,bootNote:'Enabled for future boots'});
   assert.equal(fs.statSync(f.file).mode&0o777,0o600);
   c=f.make();assert.deepEqual((await c.run({action:'inspect'})).backup.original,original);
   assert.equal(c.pendingBoot(),false);let n=f.commands.length;
@@ -59,7 +59,7 @@ function request(action,expected,extra){return {action,expected,confirmed:true,.
   f.boot('00000000-0000-0000-0000-000000000004');f.mode('');assert.equal(await c.bootRestore(),true);
   assert.deepEqual(f.state(),target);
 
-  assert.deepEqual(await c.run(request('restore',target)),{values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootNote:null});
+  assert.deepEqual(await c.run(request('restore',target)),{values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootPending:false,bootNote:null});
   assert(!fs.existsSync(f.file));
   f.set(target);
   await assert.rejects(c.run(request('enable',target)),/outside Vetro/);
@@ -110,10 +110,25 @@ function request(action,expected,extra){return {action,expected,confirmed:true,.
  confirm=true;reply={values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'adopted'}};
  await $('localAccountAdopt').onclick();assert.equal(calls[calls.length-1].body.action,'adopt');assert.equal(calls[calls.length-1].body.knownPriorConfirmed,true);
  assert(!$('localAccountEnabled').disabled);
- $('localAccountEnabled').checked=false;reply={values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootNote:null};
+ $('localAccountEnabled').checked=false;reply={values:original,enabled:false,requested:false,canAdopt:false,backup:null,bootPending:false,bootNote:null};
  await $('localAccountEnabled').onchange();assert.equal(calls[calls.length-1].body.action,'restore');
- $('localAccountEnabled').checked=true;reply={values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'observed'},bootNote:'Enabled for future boots'};
+ $('localAccountEnabled').checked=true;reply={values:target,enabled:true,requested:true,canAdopt:false,backup:{original,source:'observed'},bootPending:false,bootNote:'Enabled for future boots'};
  await $('localAccountEnabled').onchange();assert.equal(calls[calls.length-1].body.action,'enable');
  fail=true;await $('localAccountRead').onclick();assert($('localAccountEnabled').disabled);assert.match($('localAccountStatus').textContent,/read settings again/);
- console.log('Local Art account settings: exact typed reads, confirmed actions, durable backup, adoption, partial failure, restore and dashboard passed');
+ // Replay the actual scheduler from main.js with a delayed root connection and a busy unrelated launcher.
+ const main=fs.readFileSync(require.resolve('../service/main.js'),'utf8');
+ const taskSource=main.slice(main.indexOf('function startLocalAccountBoot(){'),main.indexOf('// The update lock does not wait'));
+ let clock=0,root=false,pending=true,interval=null,bootCalls=0,cleared=0;
+ const taskCtx={serviceOwner:true,localAccountBootTimer:null,platform:{status:()=>({agent:{connected:root}})},os:{uptime:()=>615},
+  Date:{now:()=>clock},localAccount:{busy:false,bootNote:null,pendingBoot:()=>pending,bootRestore:async()=>{bootCalls++;pending=false;return true;}},
+  setInterval:fn=>{interval=fn;return {unref(){}};},clearInterval:()=>{cleared++;interval=null;}};
+ vm.createContext(taskCtx);vm.runInContext(taskSource,taskCtx);
+ taskCtx.startLocalAccountBoot();assert(interval);
+ for(let i=0;i<60;i++){clock+=10000;interval();}assert.equal(bootCalls,0); // root delayed for 10 minutes
+ root=true;clock+=10000;pending=null;interval();assert.equal(bootCalls,0);assert(interval);
+ pending=true;clock+=10000;interval();assert.equal(bootCalls,0);
+ clock+=30000;interval();await new Promise(setImmediate);assert.equal(bootCalls,1);assert(!interval);
+ taskCtx.startLocalAccountBoot();interval();assert(!interval);assert.equal(bootCalls,1);
+ assert(cleared>=2);
+ console.log('Local Art account settings: typed reads, backup, adoption, failure, restore, late-root scheduler and dashboard passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
