@@ -208,6 +208,12 @@ MqttBridge.prototype._discover = function () {
         icon:'mdi:brightness-6',min:0,max:50,step:1,mode:'slider',retain:false,optimistic:true,entity_category:'config',
         availability_topic:client.availabilityTopic,payload_available:'online',payload_not_available:'offline'}),{retain:true});client.discoveryTopics.push(backlightTopic);
 
+    // No optimistic switch state: native motion sleep and deliberate off look identical.
+    // Separate buttons publish explicit, non-retained commands to the shared topic.
+    [['art-on','Turn on Art Mode','ON'],['art-off','Turn off TV','OFF']].forEach(function(b){
+        var topic='homeassistant/button/'+client.identity+'/'+b[0]+'/config';
+        client.publish(topic,JSON.stringify({name:b[1],command_topic:prefix+'/art-power/set',payload_press:b[2],unique_id:client.identity+'_'+b[0],device:device,icon:'mdi:power',retain:false,availability_topic:client.availabilityTopic,payload_available:'online',payload_not_available:'offline'}),{retain:true});client.discoveryTopics.push(topic);
+    });
     this.discovered = true;
 };
 
@@ -320,6 +326,10 @@ MqttBridge.prototype.backlightCommandTopic = function () {
     return this.config && this.identity ? (this.config.topicPrefix || 'vetro') + '/' + this.identity + '/backlight/set' : null;
 };
 
+MqttBridge.prototype.artPowerCommandTopic = function () {
+    return this.config && this.identity ? (this.config.topicPrefix || 'vetro') + '/' + this.identity + '/art-power/set' : null;
+};
+
 MqttBridge.prototype._connect = function () {
     var self = this;
     this.stopClient();
@@ -347,6 +357,7 @@ MqttBridge.prototype._connect = function () {
         // The channel command is always listened to (one extra subscription), whatever the rules are.
         var cmd=self.channelCommandTopic();if(cmd&&self.topics.indexOf(cmd)<0){client.subscribe(cmd);self.subscriptions.push({topic:cmd,status:'pending'});}
         var light=self.backlightCommandTopic();if(light&&self.topics.indexOf(light)<0){client.subscribe(light);self.subscriptions.push({topic:light,status:'pending'});}
+        var art=self.artPowerCommandTopic();if(art&&self.topics.indexOf(art)<0){client.subscribe(art);self.subscriptions.push({topic:art,status:'pending'});}
         self.discovered = false;self.lastPresence = null;self.lastChannel = null;self.lastPlaybackAttrs = null;self.tvStateSent = {};self.publish(self.availabilityTopic,'online',{retain:true});
         self._publishTelemetry();
         self._discover();
@@ -394,7 +405,7 @@ MqttBridge.prototype.event=function(type,message){this.events.push({ts:Date.now(
 MqttBridge.prototype.status=function(){return {identity:this.identity,identityPersistent:!!(this.config&&this.config.clientId)||this.legacyIdentity.persistent,availabilityTopic:this.availabilityTopic,state:this.state,connected:this.connected,lastError:this.lastError,connectedAt:this.connectedAt,retryAt:this.retryAt,lastMessageAt:this.lastMessageAt,lastPublishAt:this.lastPublishAt,sent:this.sent,received:this.received,subscriptions:this.subscriptions.slice(),events:this.events.slice(),
   keyEvents:{mode:this.config&&this.config.keyEvents?this.config.keyEvents.mode:'off',keys:this.config&&this.config.keyEvents&&Array.isArray(this.config.keyEvents.keys)?this.config.keyEvents.keys.length:0},playback:!!this.playbackSeen,programme:!!this.programmeSeen};};
 MqttBridge.prototype.configure=function(cfg){this.config=cfg;this._connect();};
-MqttBridge.prototype.setTopics=function(topics){var next=[],seen={};(topics||[]).forEach(function(t){if(t&&!seen[t]){seen[t]=true;next.push(t);}});next.sort();if(JSON.stringify(next)===JSON.stringify(this.topics))return;var prev=this.topics||[];this.topics=next;if(this.connected&&this.client){var client=this.client,self=this;prev.forEach(function(t){if(!seen[t]&&typeof client.unsubscribe==='function')client.unsubscribe(t);});var cmdTopic=this.channelCommandTopic(),lightTopic=this.backlightCommandTopic();this.subscriptions=this.subscriptions.filter(function(s){return !!seen[s.topic]||s.topic===cmdTopic||s.topic===lightTopic;});next.forEach(function(t){if(prev.indexOf(t)<0){self.subscriptions.push({topic:t,status:'pending'});client.subscribe(t);}});return;}if(this.running&&this.config)this._connect();};
+MqttBridge.prototype.setTopics=function(topics){var next=[],seen={};(topics||[]).forEach(function(t){if(t&&!seen[t]){seen[t]=true;next.push(t);}});next.sort();if(JSON.stringify(next)===JSON.stringify(this.topics))return;var prev=this.topics||[];this.topics=next;if(this.connected&&this.client){var client=this.client,self=this,cmdTopic=this.channelCommandTopic(),lightTopic=this.backlightCommandTopic(),artTopic=this.artPowerCommandTopic();function reserved(t){return t===cmdTopic||t===lightTopic||t===artTopic;}prev.forEach(function(t){if(!seen[t]&&!reserved(t)&&typeof client.unsubscribe==='function')client.unsubscribe(t);});this.subscriptions=this.subscriptions.filter(function(s){return !!seen[s.topic]||reserved(s.topic);});next.forEach(function(t){if(prev.indexOf(t)<0&&!reserved(t)){self.subscriptions.push({topic:t,status:'pending'});client.subscribe(t);}});return;}if(this.running&&this.config)this._connect();};
 // One remote key press (physical-input.js event) to <prefix>/<identity>/key, when the settings allow that key. Down only: holding a
 // key sends one message, not its repeats. QoS 0, not retained: a press is an event, not a state. Silent while disconnected.
 MqttBridge.prototype.publishKey=function(event){

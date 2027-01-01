@@ -67,13 +67,7 @@ var dnsGuard = new (require('./local-dns.js').dnsGuard.Guard)(agentExecute);
 var dnsLists = new (require('./local-dns.js').dnsLists.Lists)({file:'/opt/usr/home/owner/share/vetro-dns-lists.json',execute:agentExecute,guard:dnsGuard});
 var networkMonitor = new (require('./local-dns.js').networkMonitor.Monitor)(agentExecute);
 var cecRepair = new (require('./cec-repair.js').Repair)({execute:agentExecute,connected:function(){return platform.status().agent.connected;},ready:function(){return platform.status().agent.connected&&queuedCommands===0;}});
-var artWakeModule=require('./art-wake.js');
-var artWake = new artWakeModule.Recovery({execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-art-wake-continuous.json',
-    inventory:function(){return physical.inventory().then(selectableRemotes);},
-    rootConnected:function(){return platform.status().agent.connected;},
-    permitted:function(){return serviceOwner&&inputLifecycleActive&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
-    available:function(){return serviceOwner&&inputLifecycleActive&&platform.status().agent.connected&&!inputPreference().enabled&&!inputPaused&&!inputObservers.length&&!extraInputs.length&&physical.status().policy.mode==='off';},
-    ready:function(){return queuedCommands===0;}});
+var artPowerModule=require('./art-power.js');
 var liveSensorProbe=new (require('./live-sensors.js').Probe)({execute:agentExecute});
 var localAccount=new (require('./local-account.js').Controller)({
     execute:agentExecute,file:'/opt/usr/home/owner/share/vetro-local-account.json',
@@ -85,7 +79,7 @@ var nativeArtSettings=new nativeArtModule.Settings({readNative:function(){
     return agentExecute(nativeArtModule.NATIVE_READ,3000).then(function(r){if(!r||r.exit_code!==0||r.timed_out)throw Error('Native Art state unavailable');return r.stdout;});
 }});
 function readPhotoNative(guard){
-    return agentExecute(artWakeModule.READ,12000,guard).then(function(r){return artWakeModule.photoState(r);});
+    return agentExecute(artPowerModule.READ,12000,guard).then(function(r){return artPowerModule.photoState(r);});
 }
 var artUpload=require('./local-art.js').upload,artUploadBusy=false;
 var localArt=new (require('./local-art.js').Controller)({
@@ -93,16 +87,12 @@ var localArt=new (require('./local-art.js').Controller)({
     legacyFile:'/opt/usr/home/owner/share/vetro-local-art.json',
     readNative:readPhotoNative,
     msfExecute:agentExecute,
-    readMonitor:function(guard){
-        if(artWake.enabled&&!localArt.busy){
-            var v=artWake.latestNative;
-            return Promise.resolve(v&&artWake.now()-v.at<=3000?v.state:'unknown');
-        }
-        return readPhotoNative(guard);
-    },
-    ready:function(){return serviceOwner&&platform.status().agent.connected&&queuedCommands===0&&!nativeArtSettings.busy;},
+    ready:function(){return serviceOwner&&platform.status().agent.connected&&queuedCommands===0&&!nativeArtSettings.busy&&!artPower.busy;},
     rootConnected:function(){return serviceOwner&&platform.status().agent.connected;},
     canOperate:function(){return serviceOwner&&platform.status().agent.connected&&!nativeArtSettings.busy;}
+});
+var artPower=new artPowerModule.Controller({execute:agentExecute,
+    available:function(){return serviceOwner&&platform.status().agent.connected&&!localArt.busy&&!nativeArtSettings.busy&&!artUploadBusy&&!liveSensorProbe.busy;}
 });
 var homeOrder = new (require('./home-order.js').Order)(agentExecute);
 // Custom launcher mode needs a look at the chosen app in the registry, and a way to put Samsung's Home back when an
@@ -1479,7 +1469,7 @@ function stopHelpers(){extraInputs.forEach(function(b){b.stop();});extraInputs=[
 function pauseInputFault(message){inputError=message;inputFaultUntil=Date.now()+INPUT_FAULT_PAUSE_MS;stopHelpers();}
 var inputLifecycleActive=true, inputGeneration=0;
 function startInputLifecycle(){inputLifecycleActive=true;}
-function stopInputLifecycle(){inputLifecycleActive=false;artWake.stop('Input lifecycle stopped',true);stopInput('lifecycle');if(keyObserver)keyObserver.stop();}
+function stopInputLifecycle(){inputLifecycleActive=false;stopInput('lifecycle');if(keyObserver)keyObserver.stop();}
 if(typeof module!=='undefined'){
     module.exports.onStart=startInputLifecycle;module.exports.onRequest=startInputLifecycle;
     module.exports.onStop=stopInputLifecycle;module.exports.onExit=stopInputLifecycle;
@@ -1653,7 +1643,6 @@ function handleInput(req,res){
     if(req.method==='GET')return physical.inventory().then(function(list){serveJson(res,{devices:list,status:inputSnapshot(),error:inputError});}).catch(function(e){serveJson(res,{devices:[],status:inputSnapshot(),error:e.message});});
     readJsonBody(req,res,function(p){
         if(!inputLifecycleActive)return serveJson(res,{error:'Service input is stopped'},503);
-        if(artWake.enabled||artWake.saved)artWake.stop('Remote settings changed; wake recovery stopped');
         var tokens=inputTokens();
         inputError=null;inputFaultUntil=0;
         if(p.mode==='off'){try{saveInputPreference({enabled:false});}catch(e){return serveJson(res,{ok:false,error:e.message},503);}inputPaused=false;stopInput('request');return serveJson(res,{ok:true,persisted:true,status:inputSnapshot()});}
@@ -1807,21 +1796,19 @@ var server = http.createServer(function (req, res) {
             if(!p||typeof p.enabled!=='boolean'||(p.fast!==undefined&&typeof p.fast!=='boolean'))return serveJson(res,{error:'Expected enabled and optional fast booleans'},400);
             try{serveJson(res,cecRepair.save(p.enabled,p.fast));}catch(e){serveJson(res,{error:e.message},503);}
         });
-        if (url === '/art-wake') return readJsonBody(req,res,function(p){
-            if(p&&p.action==='stop'){artWake.stop();return serveJson(res,artWake.status());}
-            if(p&&p.action==='night-disable'){try{return serveJson(res,artWake.disableNight());}catch(e){return serveJson(res,{error:e.message},503);}}
-            if(!p||p.action!=='start'||p.confirmed!==true||liveSensorProbe.busy)return serveJson(res,{error:'Stop sensor diagnostics and explicitly confirm a wake trial'},409);
-            artWake.start(p.threshold,p.dry,p.daily,p.night,p.continuous,false,p.resumeNight).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
+        if (url === '/art-power') return readJsonBody(req,res,function(p){
+            if(!p||p.confirmed!==true||(p.action!=='on'&&p.action!=='off'))return serveJson(res,{error:'Explicit Art power action required'},400);
+            artPower.run(p.action).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/live-sensors') return readJsonBody(req,res,function(p){
-            if(artWake.enabled)return serveJson(res,{error:'Stop Art wake recovery before sensor diagnostics'},409);
+            if(artPower.busy)return serveJson(res,{error:'Art power operation in progress'},409);
             liveSensorProbe.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/local-art/upload') {
             var h=req.headers||{},size=Number(h['content-length']);
             if(h['x-vetro-art-upload']!=='1'||h['content-type']!=='image/jpeg')return serveJson(res,{error:'Explicit JPEG upload required'},400);
             if(!Number.isInteger(size)||size<=0||size>artUpload.MAX_BYTES)return serveJson(res,{error:'JPEG must be at most 10 MiB'},413);
-            if(artUploadBusy||localArt.busy||nativeArtSettings.busy)return serveJson(res,{error:'Art operation already in progress'},409);
+            if(artPower.busy||artUploadBusy||localArt.busy||nativeArtSettings.busy)return serveJson(res,{error:'Art operation already in progress'},409);
             artUploadBusy=true;
             return readBody(req,function(body,err){
                 function finish(d,status){artUploadBusy=false;serveJson(res,d,status);}
@@ -1834,6 +1821,7 @@ var server = http.createServer(function (req, res) {
             },artUpload.MAX_BYTES,true);
         }
         if (url === '/local-art') return readJsonBody(req,res,function(p){
+            if(artPower.busy)return serveJson(res,{error:'Art power operation in progress'},409);
             localArt.setAddress(req.socket&&req.socket.localAddress,PORT);
             Promise.resolve().then(function(){
                 if(!p||p.confirmed!==true)throw Error('Explicit confirmation required');
@@ -1851,7 +1839,7 @@ var server = http.createServer(function (req, res) {
             localAccount.run(p).then(function(d){serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});
         });
         if (url === '/native-art-settings') return readJsonBody(req,res,function(p){
-            if(localArt.busy)return serveJson(res,{error:'Personal Art operation in progress; wait before changing settings'},409);
+            if(artPower.busy||localArt.busy)return serveJson(res,{error:'Art operation in progress; wait before changing settings'},409);
             var hint=req.socket&&req.socket.localAddress;
             Promise.resolve().then(function(){
                 if(p&&p.action==='inspect')return nativeArtSettings.inspect(hint,PORT);
@@ -1920,7 +1908,7 @@ var server = http.createServer(function (req, res) {
     if (url === '/screen/controls') return screenControls().read(auth.tvApp(req) && auth.hostOk(req)).then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/screen') return screenSummary().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/local-art') return serveJson(res,localArt.status());
-    if (url === '/art-wake') return serveJson(res,artWake.status());
+    if (url === '/art-power') return serveJson(res,artPower.status());
     if (url === '/cec-repair') return serveJson(res,cecRepair.status());
     if (url === '/exec') return handleExecStatus(res);
     if (url === '/debloat') return handleDebloatList(req, res);
@@ -2020,7 +2008,7 @@ if(typeof platform.onAgent==='function')platform.onAgent(function(up){
 // platform.start() and plugins.start() run in becomeOwner(), once this copy owns the port.
 // The launcher is started again after a boot or a crash while its switch is on: that supervision is the launcher plugin's (plugin-launcher.js).
 // Retry after boot and helper disconnects, including late adapter availability.
-var inputRestoreTimer=setInterval(function(){restoreInput();restoreKeyEvents();if(!liveSensorProbe.busy)artWake.resumeSaved();},5000);if(inputRestoreTimer.unref)inputRestoreTimer.unref();
+var inputRestoreTimer=setInterval(function(){restoreInput();restoreKeyEvents();},5000);if(inputRestoreTimer.unref)inputRestoreTimer.unref();
 
 // MQTT bridge: publishes telemetry + Home Assistant discovery when a broker
 // is configured (persistent owner config, /tmp fallback). No-op without config.
@@ -2048,7 +2036,18 @@ function runBacklightCommand(m){
   return tvSettings.write({id:'backlight',value:n,expected:row.value});
  }).then(function(){bridge.event('trigger','Panel brightness '+n);}).catch(function(e){bridge.event('error','Brightness command: '+e.message);}).finally(function(){pendingActions--;});
 }
+// Power messages are explicit (not toggles), not queued for later or retried.
+function runArtPowerCommand(m){
+    var payload=m.payload.toString('utf8');
+    if(payload!=='ON'&&payload!=='OFF'){bridge.event('error','Art power command ignored: expected ON or OFF');return;}
+    var now=Date.now(),key=m.topic+'/'+payload;
+    if(now-(mqttLastTrigger[key]||0)<10000){bridge.event('throttled','Duplicate Art power command ignored');return;}
+    if(artPower.busy||!artPower.available()){bridge.event('error','Art power unavailable; command not queued');return;}
+    mqttLastTrigger[key]=now;
+    artPower.run(payload==='ON'?'on':'off').then(function(d){bridge.event('trigger',d.message);}).catch(function(e){bridge.event('error','Art power: '+e.message);});
+}
 var bridge = new MqttBridge(readTelemetry,function(m){
+ if(m.topic===bridge.artPowerCommandTopic()){runArtPowerCommand(m);return;}
  if(m.topic===bridge.channelCommandTopic()){runChannelCommand(m);return;}
  if(m.topic===bridge.backlightCommandTopic()){runBacklightCommand(m);return;}
  var matched=remap.matches(remapStore.rules,'mqtt',m.topic,m.payload.toString('utf8'));if(!matched.length)return;
@@ -2134,7 +2133,6 @@ var shuttingDown = false;
     process.on(sig, function () {
         if (shuttingDown) return;
         shuttingDown = true;
-        artWake.stop('Service stopped',true);
         cecRepair.stop();
         localArt.stop();
         stopInputLifecycle();

@@ -27,10 +27,7 @@ jobs:
           node app/tests/native-art-settings.test.cjs
           node app/tests/live-sensors.test.cjs
           node app/tests/cec-repair.test.cjs
-          node app/tests/art-wake.test.cjs
-          node app/tests/art-night.test.cjs
-          node app/tests/art-continuous.test.cjs
-          node app/tests/art-wake-restart.test.cjs
+          node app/tests/art-power.test.cjs
           node app/tests/dns-guard.test.cjs
           node app/tests/dns-profiles.test.cjs
           node app/tests/dns-lists.test.cjs
@@ -57,3 +54,4 @@ jobs:
           name: Vetro-0.7.8-Deep-Art-Wake-Port8199
           path: Vetro-0.7.8-Deep-Art-Wake-Port8199.wgt
           retention-days: 30
+
