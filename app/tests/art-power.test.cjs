@@ -12,7 +12,8 @@ case "$3" in
  *) exit 1 ;;
 esac`);
 const key=script('input_keyevent',`echo key >> "$MOCK_LOG"
-[ "$(cat "$MOCK_STATE")" = stuck ] || echo awake > "$MOCK_STATE"`);
+[ "$(cat "$MOCK_STATE")" = stuck ] || echo awake > "$MOCK_STATE"
+[ -z "$MOCK_KEY_EXIT" ] || exit "$MOCK_KEY_EXIT"`);
 script('sleep','exit 0');
 script('busctl',`
 s=$(cat "$MOCK_STATE")
@@ -24,29 +25,61 @@ case "$*" in
  *'PowerOff i 1073741863') [ "$s" = awake ] || exit 1; echo off >> "$MOCK_LOG"; echo asleep > "$MOCK_STATE"; echo 'i 0' ;;
  *) exit 1 ;;
 esac`);
-function run(cmd,start,expected,exit){
- fs.writeFileSync(state,start);fs.writeFileSync(log,'');
+function init(start){fs.writeFileSync(state,start);fs.writeFileSync(log,'');}
+function actual(cmd,keyExit){
  const shell=cmd.replace(/\/usr\/bin\/buxton2ctl/g,buxton).replace(/\/usr\/bin\/input_keyevent/g,key);
- const r=cp.spawnSync('sh',['-c',shell],{encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,MOCK_STATE:state,MOCK_LOG:log}});
- assert.equal(r.status,exit,r.stdout+' '+r.stderr);assert.deepEqual(fs.readFileSync(log,'utf8').trim().split(/\n/).filter(Boolean),expected);
+ const r=cp.spawnSync('sh',['-c',shell],{encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH,MOCK_STATE:state,MOCK_LOG:log,MOCK_KEY_EXIT:keyExit||''}});
+ return {exit_code:r.status,stdout:r.stdout,stderr:r.stderr};
 }
+function actions(){return fs.readFileSync(log,'utf8').trim().split(/\n/).filter(Boolean);}
+function shellTest(cmd,start,expected,exit){init(start);const r=actual(cmd);assert.equal(r.exit_code,exit,r.stdout+' '+r.stderr);assert.deepEqual(actions(),expected);}
+const instant=()=>Promise.resolve();
 (async()=>{
  try{
-  run(power.ON,'awake',[],0);
-  run(power.ON,'asleep',['key'],0);
-  run(power.OFF,'awake',['off'],0);
-  run(power.OFF,'asleep',['key','off'],0);
-  run(power.OFF,'stuck',['key'],5);
-  run(power.ON,'deep',[],3);
-  run(power.OFF,'other',[],3);
-  let resolve,calls=0;
-  const c=new power.Controller({execute:(cmd,timeout,guard)=>{calls++;assert.equal(cmd,power.OFF);assert(guard());return new Promise(r=>resolve=r);}});
-  const p=c.run('off');await Promise.resolve();await assert.rejects(c.run('on'),/busy/);resolve({exit_code:0,stdout:'ART_OFF_ACCEPTED\n'});assert((await p).ok);assert.equal(calls,1);assert(!c.busy);
-  const bad=new power.Controller({execute:async()=>({exit_code:5,stdout:'ART_WAKE_UNCONFIRMED'})});await assert.rejects(bad.run('off'),/no second power action/);assert(!bad.busy);
+  shellTest(power.ON,'awake',[],0);
+  shellTest(power.ON,'asleep',['key'],0);
+  shellTest(power.OFF,'awake',['off'],0);
+  shellTest(power.OFF,'asleep',[],3);
+  shellTest(power.CHECK,'stuck',[],3);
+  shellTest(power.ON,'deep',[],3);
+  shellTest(power.ON,'other',[],3);
+  for(const action of ['on','off']){
+   init('asleep');const called=[];
+   const c=new power.Controller({delay:instant,execute:async cmd=>{called.push(cmd);return actual(cmd,'1');}});
+   assert((await c.run(action)).ok);assert.deepEqual(actions(),action==='on'?['key']:['key','off']);
+   assert.deepEqual(called,action==='on'?[power.ON,power.CHECK]:[power.ON,power.CHECK,power.OFF]);
+  }
+  init('awake');const immediate=new power.Controller({delay:()=>{throw Error('must not wait while awake');},execute:async cmd=>actual(cmd)});
+  assert((await immediate.run('on')).ok);assert.deepEqual(actions(),[]);
+  assert((await immediate.run('off')).ok);assert.deepEqual(actions(),['off']);
+  // A root disconnect after the injected key must not prevent the independent OFF
+  // request once root reconnects and Art has been confirmed awake.
+  let online=true,waits=0,calls=[];
+  const lost=new power.Controller({available:()=>online,delay:async ms=>{assert.equal(ms,5000);if(++waits===3)online=true;},execute:async(cmd,timeout,guard)=>{
+   assert(guard());calls.push(cmd);
+   if(cmd===power.ON){online=false;throw Error('root agent disconnected');}
+   if(cmd===power.CHECK)return {exit_code:0,stdout:'ART_AWAKE_CONFIRMED'};
+   return {exit_code:0,stdout:'ART_OFF_ACCEPTED'};
+  }});
+  assert((await lost.run('off')).ok);assert.equal(waits,3);assert.deepEqual(calls,[power.ON,power.CHECK,power.OFF]);
+  // Explicit SIGTERM after key is handled by verification, never another key.
+  calls=[];
+  const interrupted=new power.Controller({delay:instant,execute:async cmd=>{calls.push(cmd);return cmd===power.ON?{exit_code:143,stdout:'ART_WAKE_DISPATCHING'}:{exit_code:0,stdout:'ART_AWAKE_CONFIRMED'};}});
+  assert((await interrupted.run('on')).ok);assert.deepEqual(calls,[power.ON,power.CHECK]);
+  init('stuck');const never=new power.Controller({delay:instant,execute:async cmd=>actual(cmd)});
+  await assert.rejects(never.run('off'),/no further power action/);assert.deepEqual(actions(),['key']);assert(!never.busy);
+  init('deep');const wrong=new power.Controller({delay:()=>{throw Error('wrong state must not wait');},execute:async cmd=>actual(cmd)});
+  await assert.rejects(wrong.run('off'),/no power action/);assert.deepEqual(actions(),[]);
+  let resolve,count=0;
+  const c=new power.Controller({execute:cmd=>{count++;assert.equal(cmd,power.ON);return new Promise(r=>resolve=r);}});
+  const pending=c.run('on');await Promise.resolve();await assert.rejects(c.run('off'),/busy/);resolve({exit_code:0,stdout:'ART_ALREADY_AWAKE'});assert((await pending).ok);assert.equal(count,1);assert(!c.busy);
+  calls=[];
+  const rejectedOff=new power.Controller({delay:instant,execute:async cmd=>{calls.push(cmd);return cmd===power.ON?{exit_code:0,stdout:'ART_ALREADY_AWAKE'}:{exit_code:143,stdout:'ART_OFF_DISPATCHING'};}});
+  await assert.rejects(rejectedOff.run('off'),/not confirmed; no retry/);assert.deepEqual(calls,[power.ON,power.OFF]);
   const sent=[],bridge=new MqttBridge(()=>({}));bridge.connected=true;bridge.identity='tv';bridge.config={topicPrefix:'vetro'};bridge.availabilityTopic='vetro/tv/availability';bridge.client={publish:(...a)=>sent.push(a)};
   bridge._discover();const buttons=sent.filter(a=>a[0].startsWith('homeassistant/button/'));assert.equal(buttons.length,2);
   assert.deepEqual(buttons.map(a=>JSON.parse(a[1]).payload_press),['ON','OFF']);for(const b of buttons){const d=JSON.parse(b[1]);assert.equal(d.command_topic,bridge.artPowerCommandTopic());assert.equal(d.retain,false);assert(!d.state_topic);}
   const main=fs.readFileSync(path.join(__dirname,'../service/main.js'),'utf8');assert(!main.includes("require('./art-wake.js')"));assert(!main.includes('resumeSaved()'));assert(main.includes("if(m.topic===bridge.artPowerCommandTopic())"));
-  console.log('Art power: actual shell guards, one wake, fixed delay, deliberate off, interruption refusal, MQTT buttons and removal of automatic wake passed');
+  console.log('Art power: actual shell guards, one wake, separate root calls, nonzero key return, root reconnection, bounded confirmation, deliberate off, interruption refusal, MQTT buttons and removal of automatic wake passed');
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

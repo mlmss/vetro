@@ -47,40 +47,73 @@ function photoState(r){
  if(state==='other'&&String(r.stdout||'').trim().split(/\r?\n/)[1]==='[memory] '+P+' = Int32: 1')return 'other';
  return 'unknown';
 }
-// We only accept the complete, device-tested awake/sleep snapshots.
-// Re-read after the one key and one fixed wait, never retry a toggle.
+// Exact, device-tested snapshots. Keep the wake key and later power-off
+// in separate root calls: the key can terminate the original root command.
 var POWER_SHELL=SHELL+'\n'+[
  `awake(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.art-app" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 1" ] && [ "$(display GetAmbientMode)" = 's "fullpower"' ] && [ "$(display GetAmbientType)" = "i 4" ] && [ "$(display GetScreenState)" = "i 1" ] && [ "$(display GetState)" = 's "lcdon"' ]; }`,
- `asleep(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.art-app" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 4" ] && [ "$(display GetAmbientMode)" = 's "lowpower"' ] && [ "$(display GetAmbientType)" = "i 4" ] && [ "$(display GetScreenState)" = "i 0" ] && [ "$(display GetState)" = 's "suspend"' ]; }`,
- 'if awake; then echo ART_ALREADY_AWAKE; else',
- '  asleep || { echo ART_STATE_UNSUPPORTED; exit 3; }',
- '  /usr/bin/input_keyevent XF86PowerOff || exit 4',
- '  sleep 5',
- '  awake || { echo ART_WAKE_UNCONFIRMED; exit 5; }',
- '  echo ART_AWAKE_CONFIRMED',
- 'fi'
+ `asleep(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.art-app" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 4" ] && [ "$(display GetAmbientMode)" = 's "lowpower"' ] && [ "$(display GetAmbientType)" = "i 4" ] && [ "$(display GetScreenState)" = "i 0" ] && [ "$(display GetState)" = 's "suspend"' ]; }`
 ].join('\n');
-var ON=POWER_SHELL;
+var ON=POWER_SHELL+'\n'+[
+ 'if awake; then echo ART_ALREADY_AWAKE; exit 0; fi',
+ 'asleep || { echo ART_STATE_UNSUPPORTED; exit 3; }',
+ 'echo ART_WAKE_DISPATCHING',
+ '/usr/bin/input_keyevent XF86PowerOff'
+].join('\n');
+var CHECK=POWER_SHELL+'\n'+[
+ 'awake || { echo ART_WAKE_UNCONFIRMED; exit 3; }',
+ 'echo ART_AWAKE_CONFIRMED'
+].join('\n');
 var OFF=POWER_SHELL+'\n'+[
  'awake || { echo ART_STATE_CHANGED; exit 3; }',
+ 'echo ART_OFF_DISPATCHING',
  'result=$(busctl --timeout=3 --no-pager call org.tizen.system.deviced /Org/Tizen/System/DeviceD/Power org.tizen.system.deviced.power PowerOff i 1073741863) || exit 4',
  '[ "$result" = "i 0" ] || { echo ART_OFF_REFUSED; exit 4; }',
  'echo ART_OFF_ACCEPTED'
 ].join('\n');
-function Controller(opts){this.execute=opts.execute;this.available=opts.available||function(){return true;};this.busy=false;this.last=null;}
+function marker(r,s){return String(r&&r.stdout||'').trim().split(/\r?\n/).indexOf(s)>=0;}
+function success(r,s){return !!r&&r.exit_code===0&&!r.timed_out&&marker(r,s);}
+function Controller(opts){this.execute=opts.execute;this.available=opts.available||function(){return true;};this.delay=opts.delay||function(ms){return new Promise(function(resolve){setTimeout(resolve,ms);});};this.busy=false;this.last=null;}
 Controller.prototype.status=function(){return {busy:this.busy,last:this.last,available:this.available()};};
+// Only during a requested command, at most twelve checks over about 60 seconds.
+// Never repeat the power key (including when its exit code was nonzero or root disconnected).
+Controller.prototype.confirmAwake=function(){
+ var self=this,attempts=0,deadline=Date.now()+60000;
+ function check(){
+  return self.delay(5000).then(function(){
+   attempts++;
+   if(!self.available())return false;
+   return Promise.resolve().then(function(){return self.execute(CHECK,6000,function(){return self.available();});}).then(function(r){return success(r,'ART_AWAKE_CONFIRMED');},function(){return false;});
+  }).then(function(ok){
+   if(ok)return true;
+   if(attempts<12&&Date.now()<deadline)return check();
+   throw Error('Art wake not confirmed after waiting for root; no further power action');
+  });
+ }
+ return check();
+};
 Controller.prototype.run=function(action){
  var self=this;
  if(action!=='on'&&action!=='off')return Promise.reject(Error('Unknown Art power action'));
  if(this.busy||!this.available())return Promise.reject(Error('Art power or another TV operation is busy or unavailable'));
  this.busy=true;
- return Promise.resolve().then(function(){return self.execute(action==='on'?ON:OFF,30000,function(){return self.available();});}).then(function(r){
-  var out=String(r&&r.stdout||'').trim().split(/\r?\n/),last=out[out.length-1];
-  if(!r||r.exit_code!==0||r.timed_out||!(action==='off'?last==='ART_OFF_ACCEPTED':last==='ART_ALREADY_AWAKE'||last==='ART_AWAKE_CONFIRMED')){
-   var reason=last==='ART_STATE_UNSUPPORTED'||last==='ART_STATE_CHANGED'?'Native Art state not confirmed; no further power action':last==='ART_WAKE_UNCONFIRMED'?'Art wake not confirmed; no second power action':'Power command refused or interrupted; no retry';
-   throw Error(reason);
-  }
+ var deadline=Date.now()+85000;
+ function dispatch(cmd,timeout){return Promise.resolve().then(function(){return self.execute(cmd,timeout,function(){return Date.now()<deadline&&self.available();});});}
+ return dispatch(ON,10000).then(function(r){
+  if(success(r,'ART_ALREADY_AWAKE'))return true;
+  if(marker(r,'ART_STATE_UNSUPPORTED'))throw Error('Native Art state not confirmed; no power action');
+  // Return code is not proof of failure: this key can visibly wake the TV while
+  // the command loses its root session. Wait and independently verify the screen.
+  return self.confirmAwake();
+ },function(){return self.confirmAwake();}).then(function(){
+  if(action==='on')return;
+  if(!self.available())throw Error('Root unavailable; power-off not sent');
+  return dispatch(OFF,10000).then(function(r){
+   if(success(r,'ART_OFF_ACCEPTED'))return;
+   if(marker(r,'ART_STATE_CHANGED'))throw Error('Art state changed; power-off not sent');
+   throw Error('Power-off request refused or not confirmed; no retry');
+  },function(){throw Error('Power-off request not confirmed; no retry');});
+ }).then(function(){
   self.last={action:action,ok:true,message:action==='off'?'TV power-off request accepted.':'Art Mode confirmed awake.'};return self.last;
  }).catch(function(e){self.last={action:action,ok:false,message:e.message};throw e;}).finally(function(){self.busy=false;});
 };
-module.exports={READ:READ,photoState:photoState,ON:ON,OFF:OFF,Controller:Controller};
+module.exports={READ:READ,photoState:photoState,ON:ON,CHECK:CHECK,OFF:OFF,Controller:Controller};
