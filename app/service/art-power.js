@@ -53,6 +53,28 @@ var POWER_SHELL=SHELL+'\n'+[
  `awake(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.art-app" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 1" ] && [ "$(display GetAmbientMode)" = 's "fullpower"' ] && [ "$(display GetAmbientType)" = "i 4" ] && [ "$(display GetScreenState)" = "i 1" ] && [ "$(display GetState)" = 's "lcdon"' ]; }`,
  `asleep(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.art-app" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 4" ] && [ "$(display GetAmbientMode)" = 's "lowpower"' ] && [ "$(display GetAmbientType)" = "i 4" ] && [ "$(display GetScreenState)" = "i 0" ] && [ "$(display GetState)" = 's "suspend"' ]; }`
 ].join('\n');
+// Observed after deliberate overnight off on 2027-01-02. Do not change AmbientType.
+var DEEP_SHELL=POWER_SHELL+'\n'+[
+ `deep(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.art-app" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 4" ] && [ "$(display GetAmbientMode)" = 's "lowpower"' ] && [ "$(display GetAmbientType)" = "i 0" ] && [ "$(display GetScreenState)" = "i 0" ] && [ "$(display GetState)" = 's "suspend"' ]; }`,
+ `tv(){ [ "$(get ${F})" = "[memory] ${F} = String: org.tizen.tv-viewer" ] && [ "$(get ${P})" = "[memory] ${P} = Int32: 1" ] && [ "$(display GetAmbientMode)" = 's "off"' ] && [ "$(display GetAmbientType)" = "i 0" ] && [ "$(display GetScreenState)" = "i 1" ] && [ "$(display GetState)" = 's "lcdon"' ]; }`
+].join('\n');
+var ON_DEEP=DEEP_SHELL+'\n'+[
+ 'if awake; then echo ART_ALREADY_AWAKE; exit 0; fi',
+ 'deep || { echo ART_STATE_UNSUPPORTED; exit 3; }',
+ 'echo ART_DEEP_WAKE_DISPATCHING',
+ '/usr/bin/input_keyevent XF86PowerOff'
+].join('\n');
+var CHECK_DEEP_WAKE=DEEP_SHELL+'\n'+[
+ 'if awake; then echo ART_AWAKE_CONFIRMED; exit 0; fi',
+ 'tv || { echo ART_WAKE_UNCONFIRMED; exit 3; }',
+ 'echo TV_AWAKE_CONFIRMED'
+].join('\n');
+var ENTER_ART=DEEP_SHELL+'\n'+[
+ 'if awake; then echo ART_ALREADY_AWAKE; exit 0; fi',
+ 'tv || { echo ART_STATE_CHANGED; exit 3; }',
+ 'echo ART_ENTER_DISPATCHING',
+ '/usr/bin/input_keyevent XF86PowerOff'
+].join('\n');
 var ON=POWER_SHELL+'\n'+[
  'if awake; then echo ART_ALREADY_AWAKE; exit 0; fi',
  'asleep || { echo ART_STATE_UNSUPPORTED; exit 3; }',
@@ -75,16 +97,23 @@ function success(r,s){return !!r&&r.exit_code===0&&!r.timed_out&&marker(r,s);}
 function Controller(opts){this.execute=opts.execute;this.available=opts.available||function(){return true;};this.delay=opts.delay||function(ms){return new Promise(function(resolve){setTimeout(resolve,ms);});};this.busy=false;this.last=null;}
 Controller.prototype.status=function(){return {busy:this.busy,last:this.last,available:this.available()};};
 // Only during a requested command, at most twelve checks over about 60 seconds.
-// Never repeat the power key (including when its exit code was nonzero or root disconnected).
-Controller.prototype.confirmAwake=function(){
- var self=this,attempts=0,deadline=Date.now()+60000;
+// Never retry a dispatched key. Deep ON alone may enter Art from independently confirmed TV mode.
+Controller.prototype.confirmAwake=function(allowTv){
+ var self=this,attempts=0,tvReads=0,deadline=Date.now()+60000;
  function check(){
   return self.delay(5000).then(function(){
    attempts++;
    if(!self.available())return false;
-   return Promise.resolve().then(function(){return self.execute(CHECK,6000,function(){return self.available();});}).then(function(r){return success(r,'ART_AWAKE_CONFIRMED');},function(){return false;});
-  }).then(function(ok){
-   if(ok)return true;
+   return Promise.resolve().then(function(){return self.execute(allowTv?CHECK_DEEP_WAKE:CHECK,6000,function(){return self.available();});}).then(function(r){
+    if(success(r,'ART_AWAKE_CONFIRMED'))return 'art';
+    if(allowTv&&success(r,'TV_AWAKE_CONFIRMED'))return 'tv';
+    return false;
+   },function(){return false;});
+  }).then(function(state){
+   if(state==='art')return 'art';
+   // Two consecutive exact TV snapshots, separated by the 5 s delay.
+   tvReads=state==='tv'?tvReads+1:0;
+   if(tvReads>=2)return 'tv';
    if(attempts<12&&Date.now()<deadline)return check();
    throw Error('Art wake not confirmed after waiting for root; no further power action');
   });
@@ -96,11 +125,31 @@ Controller.prototype.run=function(action){
  if(action!=='on'&&action!=='off')return Promise.reject(Error('Unknown Art power action'));
  if(this.busy||!this.available())return Promise.reject(Error('Art power or another TV operation is busy or unavailable'));
  this.busy=true;
- var deadline=Date.now()+85000;
+ var deadline=Date.now()+(action==='on'?160000:85000);
  function dispatch(cmd,timeout){return Promise.resolve().then(function(){return self.execute(cmd,timeout,function(){return Date.now()<deadline&&self.available();});});}
+ function deepWake(){
+  // Fallback only after the normal guard explicitly refused; it sent no key.
+  // Never run this path for OFF or after a normal wake attempt.
+  return dispatch(ON_DEEP,10000).then(function(r){
+   if(success(r,'ART_ALREADY_AWAKE'))return 'art';
+   if(marker(r,'ART_STATE_UNSUPPORTED'))throw Error('Native Art state not confirmed; no power action');
+   return self.confirmAwake(true);
+  },function(){return self.confirmAwake(true);}).then(function(state){
+   if(state!=='tv')return;
+   if(!self.available())throw Error('Root unavailable; Art entry not sent');
+   return dispatch(ENTER_ART,10000).then(function(r){
+    if(success(r,'ART_ALREADY_AWAKE'))return;
+    if(marker(r,'ART_STATE_CHANGED'))throw Error('TV state changed; Art entry not sent');
+    return self.confirmAwake();
+   },function(){return self.confirmAwake();});
+  });
+ }
  return dispatch(ON,10000).then(function(r){
   if(success(r,'ART_ALREADY_AWAKE'))return true;
-  if(marker(r,'ART_STATE_UNSUPPORTED'))throw Error('Native Art state not confirmed; no power action');
+  if(marker(r,'ART_STATE_UNSUPPORTED')){
+   if(action==='on'&&r.exit_code===3&&!r.timed_out)return deepWake();
+   throw Error('Native Art state not confirmed; no power action');
+  }
   // Return code is not proof of failure: this key can visibly wake the TV while
   // the command loses its root session. Wait and independently verify the screen.
   return self.confirmAwake();
@@ -116,4 +165,4 @@ Controller.prototype.run=function(action){
   self.last={action:action,ok:true,message:action==='off'?'TV power-off request accepted.':'Art Mode confirmed awake.'};return self.last;
  }).catch(function(e){self.last={action:action,ok:false,message:e.message};throw e;}).finally(function(){self.busy=false;});
 };
-module.exports={READ:READ,photoState:photoState,ON:ON,CHECK:CHECK,OFF:OFF,Controller:Controller};
+module.exports={READ:READ,photoState:photoState,ON:ON,CHECK:CHECK,ON_DEEP:ON_DEEP,CHECK_DEEP_WAKE:CHECK_DEEP_WAKE,ENTER_ART:ENTER_ART,OFF:OFF,Controller:Controller};
